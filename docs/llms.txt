@@ -22,7 +22,7 @@
 
 ## Platform Availability
 
-- Android: Closed beta available now. Testers first join the Google Group (https://groups.google.com/g/mirortcg) with their Play Store account, then install from Google Play (https://play.google.com/store/apps/details?id=com.selenite.scanner).
+- Android: Closed beta available now. Testers first join the Google Group (https://groups.google.com/g/mirortcg) with their Play Store account, then install from Google Play (https://play.google.com/store/apps/details?id=miror.tcg).
 - iOS: In development. Updates and TestFlight announcements are shared in the Miror Discord.
 
 ## Official Links
@@ -30,7 +30,7 @@
 - Website: https://miror.dog/
 - Privacy Policy: https://miror.dog/privacy/
 - Android Tester Group: https://groups.google.com/g/mirortcg
-- Google Play Store: https://play.google.com/store/apps/details?id=com.selenite.scanner
+- Google Play Store: https://play.google.com/store/apps/details?id=miror.tcg
 - Discord Community: https://discord.com/invite/qJRqXfSZ3n
 - GitHub Repository (Miror Link source): https://github.com/MilkSR/Miror
 - Miror Link Documentation: https://github.com/MilkSR/Miror/tree/main/docs/miror-link
