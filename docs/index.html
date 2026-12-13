@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Miror: Offline Trading Card Scanner</title>
-  <meta name="description" content="Miror is an offline trading card scanner and collection organizer for Android (iOS in progress). Scan single cards or a full spread with zero signal, check cached market prices, share nearby with Miror Link, and export to CSV or ZIP." />
-  <meta name="keywords" content="offline trading card scanner, free TCG card scanner, multi-card binder scanner, no account card scanner, Miror TCG, Miror Link" />
+  <meta name="description" content="Miror is an offline trading card scanner and collection organizer for Western-language Pokémon cards (Magic: The Gathering planned next). Scan single cards or stacks without signal, check ballpark offline price snapshots, share nearby with Miror Link, and export to CSV or ZIP." />
+  <meta name="keywords" content="offline Pokemon card scanner, offline trading card scanner, Western language Pokemon card scanner, free TCG card scanner, Miror TCG, Miror Link" />
   <meta name="robots" content="index, follow" />
   <meta name="theme-color" content="#08090d" />
 
@@ -17,7 +17,7 @@
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://miror.dog/" />
   <meta property="og:title" content="Miror: Offline Trading Card Scanner" />
-  <meta property="og:description" content="Scan single cards or a full spread right on your phone, even offline at card shows. Free, local, and ready whenever you open it." />
+  <meta property="og:description" content="Scan Western-language Pokémon cards right on your phone, even offline at card shows. Free, local, no account required." />
   <meta property="og:image" content="https://miror.dog/icon-512.png" />
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="Miror: Offline Trading Card Scanner" />
@@ -42,14 +42,14 @@
       "price": "0",
       "priceCurrency": "USD"
     },
-    "description": "An offline-first trading card scanner and collection organizer. Scan single cards or multiple cards at once without an internet connection, check cached market prices, browse nearby collections over Miror Link, and export to CSV or ZIP with no account required.",
+    "description": "An offline-first trading card scanner and collection organizer supporting nearly all Western-language Pokémon cards (with Magic: The Gathering planned next). Scan single cards or stacks without an internet connection, check saved ballpark price snapshots with links to live listings, browse nearby collections over Miror Link, and export to CSV or ZIP with no account required.",
     "featureList": [
-      "Works completely offline on your phone",
-      "Single-card live scanning, Batch Scan, and multi-card full-shot scanning",
-      "Free to use with unlimited scans and no account required",
+      "Supports nearly all Western-language Pokémon cards (Magic: The Gathering planned next)",
+      "Works offline on your phone",
+      "Single-card live scanning, Batch Scan for stacks, and multi-card capture",
+      "Unlimited scans with no account required",
+      "Saved offline price estimates from the latest update, plus direct links to live TCGplayer, Cardmarket, and eBay listings",
       "Local collection storage with CSV and ZIP export",
-      "Cached market pricing with direct TCGplayer, Cardmarket, and eBay links",
-      "Post-scan language selector for non-English cards",
       "Miror Link nearby read-only collection sharing without accounts or servers"
     ],
     "author": {
@@ -71,7 +71,7 @@
         "name": "Does Miror work offline at card shows with no cell signal?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Yes. Card scanning and cached market prices work right on your phone, even in Airplane Mode or inside crowded convention halls with no signal."
+          "text": "Yes. Card scanning, collection search, and bundled price snapshots from the latest update work offline on your phone, even in Airplane Mode or crowded convention halls. Because offline prices reflect the last bundled snapshot rather than a live feed, Miror also includes direct links to live TCGplayer, Cardmarket, and eBay listings when you have signal."
         }
       },
       {
@@ -86,10 +86,10 @@
       {
         "@context": "https://schema.org",
         "@type": "Question",
-        "name": "Can Miror scan multiple cards at once?",
+        "name": "Which cards and languages does Miror support?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Yes. Miror supports single-card live scanning, Batch Scan for rapid stacks, and multi-card full-shot scanning."
+          "text": "Miror currently supports nearly all Western-language Pokémon cards, with Magic: The Gathering support planned next. It handles single-card live scanning, Batch Scan for stacks, and multi-card capture."
         }
       },
       {
@@ -306,6 +306,7 @@
     .py-6 { padding-top: 1.5rem; padding-bottom: 1.5rem; }
     .pb-3 { padding-bottom: 0.75rem; }
     .text-left { text-align: left; }
+    .text-center { text-align: center; }
     .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
     .text-3xl { font-size: 1.875rem; line-height: 2.25rem; }
     .text-4xl { font-size: 2.25rem; line-height: 2.5rem; }
@@ -453,13 +454,13 @@
           </h1>
 
           <p class="mt-6 max-w-lg text-base leading-relaxed text-neutral-300 sm:text-lg">
-            Point your camera at a single card or a full spread, even with zero signal at a card show. Check the exact printing, see cached market prices, share binders nearby over Miror Link, and export your collection whenever you want.
+            Supports nearly all Western-language Pokémon cards today, with Magic planned next. Scan single cards or stacks with zero signal at a show, check your photo against the exact printing, get ballpark offline prices, and share binders nearby over Miror Link.
           </p>
 
           <div class="mt-7 flex flex-wrap gap-x-5 gap-y-2 text-sm">
             <span class="font-medium text-[#4ade80]">Works offline</span>
-            <span class="font-medium text-[#b4f2ff]">Single &amp; multi-card</span>
-            <span class="font-medium text-[#e2ccff]">Free, no account</span>
+            <span class="font-medium text-[#b4f2ff]">Western Pokémon (Magic next)</span>
+            <span class="font-medium text-[#e2ccff]">Unlimited scans, no account</span>
             <span class="font-medium text-[#ffd0ec]">Miror Link nearby share</span>
             <span class="font-medium text-[#a7f3d0]">CSV &amp; ZIP export</span>
           </div>
@@ -484,7 +485,7 @@
           </div>
 
           <p class="mt-3.5 max-w-md text-xs leading-relaxed text-neutral-400">
-            Android closed beta out now (iOS in progress). Join the Google Group with your Play Store account first so the install link unlocks. Questions or feedback? <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Join the Discord</a>.
+            Android closed beta: tap <span class="text-neutral-200">Join group</span> on Google Groups with your Play Store account first so the install link unlocks. On iPhone, or have feedback? <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Follow updates in Discord</a>.
           </p>
         </div>
 
@@ -511,6 +512,10 @@
             <button type="button" data-idx="2" class="stage-tab rounded-full px-3 py-1.5 font-medium text-neutral-300 transition hover:text-white">Collection</button>
             <button type="button" data-idx="3" class="stage-tab rounded-full px-3 py-1.5 font-medium text-neutral-300 transition hover:text-white">Search</button>
           </div>
+
+          <p id="stageCaption" class="mt-3 max-w-[300px] text-center text-xs leading-relaxed text-neutral-400 sm:max-w-[320px]">
+            Live camera lock-on, hands-free Batch Scan for stacks, or multi-card capture.
+          </p>
         </div>
 
       </div>
@@ -526,7 +531,7 @@
         </div>
       </div>
       <p class="mt-3 leading-relaxed text-neutral-600">
-        Independent, unofficial camera utility and collection organizer for physical trading cards. Not affiliated with, endorsed by, or connected to any trading card game publisher or trademark holder. Screenshots use original placeholder artwork.
+        Independent, unofficial camera utility and collection organizer for physical trading cards. Not affiliated with, endorsed by, or connected to Nintendo, Creatures Inc., GAME FREAK, The Pokémon Company, Wizards of the Coast, or any trading card game publisher. Screenshots use original placeholder artwork.
       </p>
     </footer>
 
@@ -574,12 +579,19 @@
       const preloaded = Array.from(document.querySelectorAll('.preload-shot'));
       const stageImg = document.getElementById('stageImg');
       const stageZoomBtn = document.getElementById('stageZoomBtn');
+      const stageCaption = document.getElementById('stageCaption');
       const stageTabs = Array.from(document.querySelectorAll('.stage-tab'));
       const lightbox = document.getElementById('lightbox');
       const lightboxImg = document.getElementById('lightboxImg');
       const closeLightboxBtn = document.getElementById('closeLightboxBtn');
       const prevShotBtn = document.getElementById('prevShotBtn');
       const nextShotBtn = document.getElementById('nextShotBtn');
+      const shotCaptions = [
+        'Live camera lock-on, hands-free Batch Scan for stacks, or multi-card capture.',
+        'Check your photo side-by-side with the reference card. Bundled prices give an offline ballpark, with links to live listings.',
+        'Browse by set, see rough binder totals, and toggle your own photos vs. clean scans.',
+        'Search your local collection offline by card name, set, or number.'
+      ];
       let currentIdx = 0;
 
       function setActiveShot(idx) {
@@ -589,6 +601,7 @@
         stageImg.alt = target.alt;
         lightboxImg.src = target.src;
         lightboxImg.alt = target.alt;
+        if (stageCaption) stageCaption.textContent = shotCaptions[currentIdx] || '';
 
         stageTabs.forEach((tab, i) => {
           const active = i === currentIdx;
