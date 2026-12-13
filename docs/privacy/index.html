@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Privacy Policy: Miror Trading Card Scanner</title>
-  <meta name="description" content="Privacy Policy for Miror: Trading Card Scanner. Card scanning runs locally on your device with no accounts, no tracking, and no server uploads of your collection." />
+  <meta name="description" content="Privacy Policy for Miror: Trading Card Scanner. Card scanning and collection storage run locally on your device with no accounts, no analytics or ad SDKs, and no server uploads of your collection." />
   <meta name="robots" content="index, follow" />
   <meta name="theme-color" content="#08090d" />
 
@@ -182,6 +182,24 @@
     .policy-section p + p {
       margin-top: 0.75rem;
     }
+    .policy-list {
+      margin: 0.75rem 0 0;
+      padding-left: 1.25rem;
+      font-size: 0.9375rem;
+      color: #d4d4d4;
+    }
+    .policy-list li + li {
+      margin-top: 0.5rem;
+    }
+    .policy-list strong {
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .policy-list code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.85em;
+      color: #e5e5e5;
+    }
     .text-link {
       color: #b4f2ff;
       text-decoration: underline;
@@ -257,67 +275,78 @@
 
     <main class="policy-card">
       <h1>Privacy <span class="holo-text">Policy</span></h1>
-      <p class="meta-line">Miror: Trading Card Scanner (published by milkdog) &middot; Effective December 2026</p>
+      <p class="meta-line">Miror: Trading Card Scanner (published by milkdog) &middot; Last updated December 13, 2026</p>
 
       <section class="policy-section">
-        <h2>1. Summary</h2>
+        <h2>1. Summary: We Do Not Use Your Data</h2>
         <p>
-          Miror is built to work offline on your device without user accounts. We do not require registration, and we do not collect, store on developer servers, or sell personal information, usage analytics profiles, or advertising identifiers.
+          Miror is built to run locally on your phone without user accounts. We do not require sign-ups, we do not bundle third-party analytics, crash-telemetry, or advertising SDKs, and we do not collect, store on developer servers, share, or sell personal information.
         </p>
       </section>
 
       <section class="policy-section">
         <h2>2. Camera &amp; Card Photos</h2>
         <p>
-          Miror requests camera permission solely to detect and identify physical trading cards. All camera frames, card recognition, and any card photos you choose to save are processed and stored locally on your device. Your camera feed and photos are never uploaded to milkdog servers.
+          Miror requests camera permission solely to detect and identify physical trading cards in real time. If you choose to import an existing card image from your photo library or file picker, Miror reads only the image you select.
+        </p>
+        <p>
+          All camera frames, on-device card recognition, and saved card photos are processed and stored locally on your device. Your camera feed and photos are never uploaded to milkdog servers.
         </p>
       </section>
 
       <section class="policy-section">
-        <h2>3. Collection Data, Backups &amp; Exports</h2>
+        <h2>3. Local Collection Data, Imports &amp; Backups</h2>
         <p>
-          Your scanned collection, card notes, conditions, and local images stay on your device. Collection data only leaves your device when you explicitly export or share a CSV file or backup archive through your operating system's save or share sheet.
+          Your collection database (cards, quantities, printings, conditions, grading scores, tags, notes, and saved photos) lives locally on your device. When you import a CSV file (such as a Collectr export) or restore a Miror backup archive, parsing runs strictly on your phone.
+        </p>
+        <p>
+          Collection data only leaves your device when you explicitly export or share a CSV file, backup archive, or compact Miror Sigil code through your device's save or share sheet, start a temporary Miror Link session, or enable operating-system phone backups (such as Android Auto Backup or iOS device backup) in your own device settings.
         </p>
       </section>
 
       <section class="policy-section">
-        <h2>4. Miror Link (Optional Nearby Sharing)</h2>
+        <h2>4. Miror Link &amp; Nearby / Location Permissions</h2>
         <p>
-          When you explicitly start a Miror Link session, Miror uses your device's local nearby-connectivity permissions (such as Bluetooth and local peer-to-peer Wi-Fi) solely to discover and connect directly to a nearby collector's phone.
+          Miror Link is an optional feature for browsing a nearby collector's shared binder in person. Miror requests nearby-connectivity permissions (Bluetooth, Local Network / Nearby Wi-Fi Devices, and on Android, Location permission) only while you open and use Miror Link, never at app launch or in the background.
         </p>
         <p>
-          Shared collection sessions are temporary and read-only. Optional local card photos transfer directly between the two devices only as cards are viewed, and photo sharing can be turned off. If a newer signed Miror catalog update is offered over Link, the receiving device must approve the transfer and verify its cryptographic signature before installing. Collection data is never routed through a Miror server.
+          On Android, operating-system Location permission is required by Google Play Services Nearby Connections solely to discover nearby phones over Bluetooth and local Wi-Fi and judge short-range signal proximity so Miror connects to the device next to you. Miror never reads, records, stores, or transmits your GPS coordinates or geographic location.
+        </p>
+        <p>
+          Miror Link sessions are temporary, direct between the two devices, and read-only. Optional local card photos transfer directly on demand as cards are viewed and can be turned off at any time. If a newer signed Miror catalog package is offered over Link, the receiving user must approve the transfer and Miror verifies its cryptographic signature before installing. Collection data never passes through a milkdog server.
         </p>
       </section>
 
       <section class="policy-section">
         <h2>5. Network Access &amp; External Links</h2>
         <p>
-          Internet access is used only to download public card catalog, reference image, and bundled reference-price updates, and when you tap external links such as TCGplayer, Cardmarket, eBay, Google Play, GitHub, or Discord.
+          Miror checks network state (for example, to avoid downloading large catalog updates silently over a metered cellular connection) and uses internet access strictly for public card resources and links you choose to open:
         </p>
-        <p>
-          Some outbound marketplace links may include affiliate parameters. Once you open an external website or app, that third party's privacy policy governs your activity there.
-        </p>
+        <ul class="policy-list">
+          <li><strong>Catalog &amp; runtime updates:</strong> Cryptographically signed card catalog and recognition packages are downloaded from official GitHub Releases (<code>github.com/MilkSR/Miror</code>). On supported Android devices, optional on-device hardware-acceleration modules may be delivered through Google Play Feature Delivery.</li>
+          <li><strong>Reference card images &amp; market pricing:</strong> Public catalog reference artwork and live market pricing snapshots are fetched on demand from the public TCGdex API (<code>tcgdex.net</code>) when online. Standard HTTPS requests expose normal network transport metadata (such as IP address and the requested public card ID) to those hosts, without any account identifier or personal collection upload.</li>
+          <li><strong>External links you open:</strong> Tapping outbound links (such as TCGplayer, Cardmarket, eBay, PriceCharting, Google Play, GitHub, Discord, or Ko-fi) opens that site or app directly. Some outbound marketplace links include affiliate parameters that may earn a small commission at no extra cost to you. Once you leave Miror, that third party's privacy policy governs your visit.</li>
+        </ul>
       </section>
 
       <section class="policy-section">
         <h2>6. Data Retention &amp; Deletion</h2>
         <p>
-          Because your collection and photos are stored locally on your device, you remain in full control of them. You can delete individual cards inside Miror, clear the app's storage in your device settings, or uninstall Miror at any time to permanently remove all local app data.
+          Because milkdog does not maintain user accounts or store your data on developer servers, we hold no server-side personal data to retain or delete. You control all local data on your phone: you can delete individual cards or photos inside Miror, clear Miror's app storage in your device settings, or uninstall Miror at any time to permanently remove local app data (and manage any OS-level phone backups in your Google or Apple account settings).
         </p>
       </section>
 
       <section class="policy-section">
         <h2>7. Children's Privacy</h2>
         <p>
-          Miror does not knowingly collect personal information from anyone, including children under 13.
+          Because Miror does not use user accounts, analytics trackers, or advertising SDKs, we do not collect personal information from users of any age, including children under 13.
         </p>
       </section>
 
       <section class="policy-section">
         <h2>8. Changes &amp; Contact</h2>
         <p>
-          If this policy is updated, the effective date at the top of this page will be revised. For privacy questions or support, email
+          If this policy changes, we will update the date at the top of this page. For privacy questions or support, email
           <a href="mailto:milkdogdev@gmail.com" class="text-link">milkdogdev@gmail.com</a><button type="button" id="copyEmailBtn" class="copy-chip" data-copy-email="milkdogdev@gmail.com">Copy</button>
           or reach out in the
           <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-link">Miror Discord</a>.
