@@ -1,6 +1,6 @@
-# Miror: Offline Trading Card Scanner
+# Miror: Trading Card Scanner
 
-> Miror (Miror: Trading Card Scanner, built by milkdog) is an offline-first trading card scanner and collection organizer for mobile devices. It runs card recognition locally on your phone with unlimited scans, no account required, and local collection ownership.
+> Miror (Miror: Trading Card Scanner, built by milkdog) is a local-first trading card scanner and collection organizer for mobile devices. Card recognition and collection storage run on your phone with unlimited scans and no account required, while catalog reference card images and live marketplace listings load when online.
 
 ## Supported Cards and Languages
 
@@ -8,13 +8,16 @@
 - Magic: The Gathering support is planned next.
 - Miror is an independent, unofficial camera utility and collection organizer and is not affiliated with any trading card game publisher or trademark holder.
 
+## Offline vs. Online Behavior
+
+- Works offline on-device: camera card detection and identification, saving your own captured card photos, browsing/editing/searching your local collection, rough bundled price snapshots from the latest update, CSV and ZIP backup exports, and Miror Link nearby peer-to-peer sharing.
+- Requires an internet connection: catalog reference card images (fetched via API on demand rather than bundled into a multi-gigabyte download), content package updates, and live marketplace listings on TCGplayer, Cardmarket, and eBay (some outbound marketplace links may be affiliate links).
+
 ## Core Capabilities
 
-- Offline on-device scanning: works with zero cell signal, including in Airplane Mode or crowded card shows.
-- Scanning modes: single-card live camera lock-on, hands-free Batch Scan for rapid stacks, and multi-card capture.
-- Printing verification: compare your actual card photo side-by-side against the reference card to verify exact printing, set, and card number.
-- Offline price snapshots: bundled reference prices from the latest update provide a quick offline ballpark, paired with direct links to live TCGplayer, Cardmarket, and eBay listings when online (some outbound marketplace links may be affiliate links).
-- Local collection organizer: browse by set, toggle between your own card photos and clean reference scans, search offline by name, set, or card number, and export anytime to CSV or ZIP backups.
+- Scanning modes: single-card live camera lock-on, hands-free Batch Scan for stacks, and multi-card capture.
+- Card logging & pricing: record printing and condition details, view rough bundled price estimates offline, compare your saved photo against API-fetched reference card art when online, and jump straight to live TCGplayer, Cardmarket, or eBay listings.
+- Local collection organizer: browse by set using your own saved card photos (or toggle reference card art when connected), search locally by name, set, or card number, and export anytime to CSV or ZIP backups.
 - Miror Link: direct nearby peer-to-peer read-only collection browsing between two collectors without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, and the production Miror Link implementation is source-available on GitHub.
 
 ## Platform Availability
