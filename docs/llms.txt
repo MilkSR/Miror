@@ -1,6 +1,6 @@
 # Miror: Trading Card Scanner
 
-> Miror (Miror: Trading Card Scanner, built by milkdog) is a local-first trading card scanner and collection organizer for mobile devices. Card recognition and collection storage run on your phone with unlimited scans and no account required, while catalog reference card images and live marketplace listings load when online.
+> Miror (Miror: Trading Card Scanner, built by milkdog) is a fast trading card scanner and collection organizer for mobile devices. On-device card recognition gives instant, free unlimited scans with no account required (and keeps working when card-show signal drops), while connecting online loads clean catalog reference card art, on-demand market price refreshes, and one-tap eBay sold, PriceCharting, TCGplayer, and Cardmarket comps.
 
 ## Supported Cards and Languages
 
@@ -8,10 +8,10 @@
 - Magic: The Gathering support is planned next.
 - Miror is an independent, unofficial camera utility and collection organizer and is not affiliated with any trading card game publisher or trademark holder.
 
-## Offline vs. Online Behavior
+## Online vs. Offline Behavior
 
-- Works offline on-device: camera card detection and identification, saving your own captured card photos, tracking raw or graded copies, browsing/editing/searching your local collection, rough bundled price snapshots from the latest update, Collectr CSV import, CSV and ZIP backup exports, and Miror Link phone-to-phone sharing.
-- Requires an internet connection: refreshing current market prices on demand, catalog reference card images (fetched via API on demand rather than bundled into a multi-gigabyte download), content package updates, and live marketplace/comp listings on PriceCharting, TCGplayer, Cardmarket, and eBay sold listings (some outbound marketplace links may be affiliate links).
+- Best used online: clean catalog reference card images (fetched on demand rather than bundled into a multi-gigabyte download), on-demand market price refreshes, signed content package updates, and one-tap comps on PriceCharting, TCGplayer, Cardmarket, and eBay sold listings (some outbound marketplace links may be affiliate links).
+- Keeps working offline when signal drops: camera card detection and identification, saving your own captured card photos, tracking raw or graded copies, browsing/editing/searching your local collection, rough bundled price snapshots from the latest update, Collectr CSV import, CSV and ZIP backup exports, and Miror Link phone-to-phone sharing.
 
 ## Core Capabilities
 
