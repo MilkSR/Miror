@@ -1,6 +1,6 @@
 # Miror: Trading Card Scanner
 
-> Miror (Miror: Trading Card Scanner, built by milkdog) is a fast trading card scanner and collection organizer for mobile devices. On-device card recognition gives instant, free unlimited scans with no account required (and keeps working when card-show signal drops), while connecting online loads clean catalog reference card art, on-demand market price refreshes, and one-tap eBay sold, PriceCharting, TCGplayer, and Cardmarket comps.
+> Miror (Miror: Trading Card Scanner, built by milkdog) is a fast trading card scanner and collection organizer for mobile devices. On-device card recognition gives instant, free unlimited scans with no ads and no account required (and keeps working when card-show signal drops), while connecting online loads clean catalog reference card art, on-demand market price refreshes, and one-tap eBay sold, PriceCharting, TCGplayer, and Cardmarket comps.
 
 ## Supported Cards and Languages
 
