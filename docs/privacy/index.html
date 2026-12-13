@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy: Miror Trading Card Scanner</title>
+  <meta name="description" content="Privacy Policy for Miror: Trading Card Scanner. Card scanning runs locally on your device with no accounts, no tracking, and no server uploads of your collection." />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#08090d" />
+
+  <link rel="canonical" href="https://miror.dog/privacy/" />
+  <link rel="icon" type="image/png" sizes="48x48" href="../favicon-48.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="../icon-192.png" />
+  <link rel="apple-touch-icon" sizes="192x192" href="../icon-192.png" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://miror.dog/privacy/" />
+  <meta property="og:title" content="Privacy Policy: Miror Trading Card Scanner" />
+  <meta property="og:description" content="How Miror handles camera access, on-device card scanning, Miror Link nearby sharing, and network requests." />
+  <meta property="og:image" content="https://miror.dog/icon-512.png" />
+
+  <style>
+    *, ::before, ::after {
+      box-sizing: border-box;
+      border-width: 0;
+      border-style: solid;
+      border-color: rgba(255, 255, 255, 0.12);
+    }
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background:
+        radial-gradient(60% 42% at 15% 10%, rgba(92, 168, 198, 0.16) 0%, transparent 65%),
+        radial-gradient(55% 42% at 85% 18%, rgba(176, 134, 224, 0.15) 0%, transparent 65%),
+        radial-gradient(45% 32% at 62% 78%, rgba(226, 148, 192, 0.08) 0%, transparent 70%),
+        #08090d;
+      color: #f2f3f5;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    ::selection {
+      background-color: rgba(180, 242, 255, 0.25);
+      color: #ffffff;
+    }
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+    button {
+      font: inherit;
+      color: inherit;
+      background: transparent;
+      border: 0;
+      padding: 0;
+      cursor: pointer;
+    }
+    img, svg {
+      display: block;
+      max-width: 100%;
+    }
+    .page-shell {
+      max-width: 48rem;
+      margin: 0 auto;
+      padding: 1.5rem 1.25rem 3rem;
+      display: flex;
+      min-height: 100vh;
+      flex-direction: column;
+    }
+    @media (min-width: 640px) {
+      .page-shell {
+        padding: 1.5rem 2rem 3.5rem;
+      }
+    }
+    .site-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.5rem 0 1.5rem;
+    }
+    .brand-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.875rem;
+    }
+    .brand-icon {
+      width: 2.5rem;
+      height: 2.5rem;
+      border-radius: 0.75rem;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      background: rgba(0, 0, 0, 0.5);
+      flex-shrink: 0;
+    }
+    .brand-icon img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .brand-wordmark {
+      width: 210px;
+    }
+    .holo-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(14, 15, 22, 0.68);
+      padding: 0.45rem 0.95rem;
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: #ffffff;
+      transition: border-color 150ms ease, background-color 150ms ease;
+    }
+    .holo-pill:hover {
+      border-color: rgba(180, 242, 255, 0.6);
+      background: rgba(255, 255, 255, 0.08);
+    }
+    .policy-card {
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.02) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      border-radius: 1.25rem;
+      padding: 1.5rem;
+      -webkit-backdrop-filter: blur(12px);
+      backdrop-filter: blur(12px);
+    }
+    @media (min-width: 640px) {
+      .policy-card {
+        padding: 2.25rem;
+      }
+    }
+    h1 {
+      margin: 0;
+      font-size: 2rem;
+      line-height: 1.15;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      color: #ffffff;
+    }
+    @media (min-width: 640px) {
+      h1 {
+        font-size: 2.5rem;
+      }
+    }
+    .holo-text {
+      background: linear-gradient(95deg, #b4f2ff 0%, #e2ccff 52%, #ffd0ec 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .meta-line {
+      margin: 0.65rem 0 0;
+      font-size: 0.8125rem;
+      color: #a3a3a3;
+    }
+    .policy-section {
+      margin-top: 1.75rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .policy-section h2 {
+      margin: 0 0 0.5rem;
+      font-size: 1rem;
+      font-weight: 600;
+      color: #ffffff;
+    }
+    .policy-section p {
+      margin: 0;
+      font-size: 0.9375rem;
+      color: #d4d4d4;
+    }
+    .policy-section p + p {
+      margin-top: 0.75rem;
+    }
+    .text-link {
+      color: #b4f2ff;
+      text-decoration: underline;
+      text-decoration-color: rgba(180, 242, 255, 0.35);
+      text-underline-offset: 3px;
+      transition: color 150ms ease;
+    }
+    .text-link:hover {
+      color: #ffffff;
+    }
+    .copy-chip {
+      display: inline-flex;
+      align-items: center;
+      margin-left: 0.4rem;
+      padding: 0.15rem 0.5rem;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.06);
+      font-size: 0.75rem;
+      color: #d4d4d4;
+      transition: border-color 150ms ease, color 150ms ease;
+    }
+    .copy-chip:hover {
+      border-color: rgba(180, 242, 255, 0.55);
+      color: #ffffff;
+    }
+    .copy-chip.copied {
+      color: #4ade80;
+      border-color: rgba(74, 222, 128, 0.45);
+    }
+    .site-footer {
+      margin-top: auto;
+      padding-top: 2rem;
+      font-size: 0.75rem;
+      color: #737373;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    <header class="site-header">
+      <a href="../" class="brand-link" aria-label="Back to Miror home">
+        <span class="brand-icon">
+          <img src="../icon-192.png" width="40" height="40" alt="Miror app icon" />
+        </span>
+        <div class="brand-wordmark">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 50" fill="none" role="img" aria-label="Miror TCG Scanner">
+            <defs>
+              <linearGradient id="mirorTitleHolo" x1="0" y1="0" x2="115" y2="36" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#b4f2ff" />
+                <stop offset="50%" stop-color="#e2ccff" />
+                <stop offset="100%" stop-color="#ffd0ec" />
+              </linearGradient>
+              <linearGradient id="mirorLineHolo" x1="0" y1="48" x2="420" y2="48" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#b4f2ff" stop-opacity="0.55" />
+                <stop offset="35%" stop-color="#e2ccff" stop-opacity="0.35" />
+                <stop offset="100%" stop-color="#3d444d" stop-opacity="0.6" />
+              </linearGradient>
+            </defs>
+            <text x="0" y="32" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="32" font-weight="600">
+              <tspan fill="url(#mirorTitleHolo)">Miror</tspan><tspan fill="#e6edf3"> TCG Scanner</tspan>
+            </text>
+            <line x1="0" y1="48" x2="420" y2="48" stroke="url(#mirorLineHolo)" stroke-width="1" />
+          </svg>
+        </div>
+      </a>
+      <a href="../" class="holo-pill">&larr; Back to Miror</a>
+    </header>
+
+    <main class="policy-card">
+      <h1>Privacy <span class="holo-text">Policy</span></h1>
+      <p class="meta-line">Miror: Trading Card Scanner (published by milkdog) &middot; Effective December 2026</p>
+
+      <section class="policy-section">
+        <h2>1. Summary</h2>
+        <p>
+          Miror is built to work offline on your device without user accounts. We do not require registration, and we do not collect, store on developer servers, or sell personal information, usage analytics profiles, or advertising identifiers.
+        </p>
+      </section>
+
+      <section class="policy-section">
+        <h2>2. Camera &amp; Card Photos</h2>
+        <p>
+          Miror requests camera permission solely to detect and identify physical trading cards. All camera frames, card recognition, and any card photos you choose to save are processed and stored locally on your device. Your camera feed and photos are never uploaded to milkdog servers.
+        </p>
+      </section>
+
+      <section class="policy-section">
+        <h2>3. Collection Data, Backups &amp; Exports</h2>
+        <p>
+          Your scanned collection, card notes, conditions, and local images stay on your device. Collection data only leaves your device when you explicitly export or share a CSV file or backup archive through your operating system's save or share sheet.
+        </p>
+      </section>
+
+      <section class="policy-section">
+        <h2>4. Miror Link (Optional Nearby Sharing)</h2>
+        <p>
+          When you explicitly start a Miror Link session, Miror uses your device's local nearby-connectivity permissions (such as Bluetooth and local peer-to-peer Wi-Fi) solely to discover and connect directly to a nearby collector's phone.
+        </p>
+        <p>
+          Shared collection sessions are temporary and read-only. Optional local card photos transfer directly between the two devices only as cards are viewed, and photo sharing can be turned off. If a newer signed Miror catalog update is offered over Link, the receiving device must approve the transfer and verify its cryptographic signature before installing. Collection data is never routed through a Miror server.
+        </p>
+      </section>
+
+      <section class="policy-section">
+        <h2>5. Network Access &amp; External Links</h2>
+        <p>
+          Internet access is used only to download public card catalog, reference image, and cached market-price updates, and when you tap external links such as TCGplayer, Cardmarket, eBay, Google Play, GitHub, or Discord.
+        </p>
+        <p>
+          Some outbound marketplace links may include affiliate parameters. Once you open an external website or app, that third party's privacy policy governs your activity there.
+        </p>
+      </section>
+
+      <section class="policy-section">
+        <h2>6. Data Retention &amp; Deletion</h2>
+        <p>
+          Because your collection and photos are stored locally on your device, you remain in full control of them. You can delete individual cards inside Miror, clear the app's storage in your device settings, or uninstall Miror at any time to permanently remove all local app data.
+        </p>
+      </section>
+
+      <section class="policy-section">
+        <h2>7. Children's Privacy</h2>
+        <p>
+          Miror does not knowingly collect personal information from anyone, including children under 13.
+        </p>
+      </section>
+
+      <section class="policy-section">
+        <h2>8. Changes &amp; Contact</h2>
+        <p>
+          If this policy is updated, the effective date at the top of this page will be revised. For privacy questions or support, email
+          <a href="mailto:milkdogdev@gmail.com" class="text-link">milkdogdev@gmail.com</a><button type="button" id="copyEmailBtn" class="copy-chip" data-copy-email="milkdogdev@gmail.com">Copy</button>
+          or reach out in the
+          <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-link">Miror Discord</a>.
+        </p>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <span>Miror: Trading Card Scanner &middot; Built by milkdog</span>
+      <a href="../" class="text-link">miror.dog</a>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const btn = document.getElementById('copyEmailBtn');
+      if (!btn) return;
+      let timer = null;
+      btn.addEventListener('click', () => {
+        const email = btn.dataset.copyEmail || 'milkdogdev@gmail.com';
+        const done = () => {
+          btn.textContent = 'Copied';
+          btn.classList.add('copied');
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            btn.textContent = 'Copy';
+            btn.classList.remove('copied');
+          }, 1800);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(email).then(done).catch(done);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = email;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); } catch (e) {}
+          document.body.removeChild(ta);
+          done();
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

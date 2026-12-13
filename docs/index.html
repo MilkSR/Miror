@@ -395,7 +395,7 @@
   <div class="relative z-10 mx-auto flex min-h-screen max-w-5xl flex-col px-5 sm:px-8">
 
     <header class="flex flex-wrap items-center justify-between gap-4 py-6 text-sm">
-      <button id="brandHomeBtn" type="button" class="flex items-center gap-3.5 text-left focus:outline-none">
+      <a href="./" class="flex items-center gap-3.5 text-left focus:outline-none">
         <span class="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/15 bg-black/50 shadow-md shadow-black/50 sm:h-12 sm:w-12">
           <img
             id="brandIconImg"
@@ -430,18 +430,15 @@
             <line x1="0" y1="48" x2="420" y2="48" stroke="url(#mirorLineHolo)" stroke-width="1" />
           </svg>
         </div>
-      </button>
+      </a>
 
       <nav class="flex items-center gap-4 text-xs text-neutral-400 sm:gap-5" aria-label="Primary">
-        <button id="learnNavBtn" type="button" class="rounded-full border border-white/20 bg-white/[0.05] px-3 py-1.5 font-medium text-white transition hover:border-[#b4f2ff]/60 hover:bg-white/10">
-          Learn Miror
-        </button>
         <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 transition hover:text-white">
           <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028ZM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418Zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418Z"/></svg>
           <span>Discord</span>
         </a>
         <a href="https://github.com/MilkSR/Miror" target="_blank" rel="noopener noreferrer" class="transition hover:text-white">GitHub</a>
-        <button id="openPrivacyBtn" type="button" class="transition hover:text-white">Privacy</button>
+        <a href="./privacy/" class="transition hover:text-white">Privacy</a>
       </nav>
     </header>
 
@@ -489,12 +486,6 @@
           <p class="mt-3.5 max-w-md text-xs leading-relaxed text-neutral-400">
             Android closed beta out now (iOS in progress). Join the Google Group with your Play Store account first so the install link unlocks. Questions or feedback? <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Join the Discord</a>.
           </p>
-
-          <div class="mt-7">
-            <button id="inlineLearnBtn" type="button" class="text-sm font-medium text-[#b4f2ff] transition hover:text-white">
-              See how to get the most out of Miror &rarr;
-            </button>
-          </div>
         </div>
 
         <div class="flex flex-col items-center lg:col-span-5">
@@ -525,76 +516,12 @@
       </div>
     </main>
 
-    <!-- Guide -->
-    <section id="learnView" class="hidden my-auto py-4 sm:py-8" aria-label="Learn Miror guide">
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 class="text-3xl font-bold tracking-tight text-white sm:text-4xl">
-            Learn <span class="holo-text">Miror</span>
-          </h1>
-          <p class="mt-1.5 text-sm text-neutral-400">
-            Quick tips for scanning, organizing your binder, and sharing nearby.
-          </p>
-        </div>
-        <button id="backOverviewBtn" type="button" class="holo-pill inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium text-white transition hover:border-[#b4f2ff]/60 hover:bg-white/10">
-          &larr; Back to Overview
-        </button>
-      </div>
-
-      <div class="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <article class="miror-panel rounded-2xl p-5">
-          <div class="text-xs font-semibold uppercase tracking-wider text-[#b4f2ff]">Scanning</div>
-          <h2 class="mt-1.5 text-base font-semibold text-white">Single, Batch &amp; Multi-Card</h2>
-          <p class="mt-2 text-sm leading-relaxed text-neutral-400">
-            Hold any card in the glowing frame for instant detection. Turn on <span class="text-white">Batch Scan</span> to run through stacks back-to-back, or take a full-shot capture to scan multiple cards in one frame for binders and bulk.
-          </p>
-        </article>
-
-        <article class="miror-panel rounded-2xl p-5">
-          <div class="text-xs font-semibold uppercase tracking-wider text-[#4ade80]">Printings &amp; Prices</div>
-          <h2 class="mt-1.5 text-base font-semibold text-white">Verify the Exact Card</h2>
-          <p class="mt-2 text-sm leading-relaxed text-neutral-400">
-            Compare your actual photo side-by-side against the reference card to confirm the exact printing. Check cached market prices offline, set condition, or open direct links to TCGplayer, Cardmarket, and eBay.
-          </p>
-        </article>
-
-        <article class="miror-panel rounded-2xl p-5">
-          <div class="text-xs font-semibold uppercase tracking-wider text-[#e2ccff]">Collection</div>
-          <h2 class="mt-1.5 text-base font-semibold text-white">Photos, Scans &amp; Search</h2>
-          <p class="mt-2 text-sm leading-relaxed text-neutral-400">
-            Browse by set, switch between your own card <span class="text-white">Photos</span> and clean <span class="text-white">Scans</span>, tag non-English copies with the post-scan language selector, and search offline by name, set, or number.
-          </p>
-        </article>
-
-        <article class="miror-panel rounded-2xl p-5 sm:col-span-2 lg:col-span-2">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="text-xs font-semibold uppercase tracking-wider text-[#ffd0ec]">Miror Link</div>
-            <a href="https://github.com/MilkSR/Miror/tree/main/docs/miror-link" target="_blank" rel="noopener noreferrer" class="text-xs text-neutral-400 underline decoration-white/25 underline-offset-2 transition hover:text-white">
-              Read Miror Link docs &rarr;
-            </a>
-          </div>
-          <h2 class="mt-1.5 text-base font-semibold text-white">Share Your Binder With Someone Next to You</h2>
-          <p class="mt-2 text-sm leading-relaxed text-neutral-400">
-            Open <span class="text-white">Link</span> from the sharing screen, pick a nickname, and connect directly to a collector next to you without accounts, share codes, or servers. Both phones get a temporary read-only view, loading local card photos only as you tap them.
-          </p>
-        </article>
-
-        <article class="miror-panel rounded-2xl p-5">
-          <div class="text-xs font-semibold uppercase tracking-wider text-[#a7f3d0]">Ownership</div>
-          <h2 class="mt-1.5 text-base font-semibold text-white">Export &amp; Back Up Anytime</h2>
-          <p class="mt-2 text-sm leading-relaxed text-neutral-400">
-            Your collection lives on your phone. Export anytime as <span class="text-white">CSV</span> or <span class="text-white">ZIP</span>, or save a local backup whenever you move to a new device.
-          </p>
-        </article>
-      </div>
-    </section>
-
     <footer class="mt-10 border-t border-white/10 py-6 text-xs text-neutral-500">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <span>Miror: Trading Card Scanner &middot; Built by milkdog</span>
         <div class="flex items-center gap-4">
           <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-neutral-400 transition hover:text-white">Discord</a>
-          <button id="footerPrivacyBtn" type="button" class="text-neutral-400 transition hover:text-white">Privacy Policy</button>
+          <a href="./privacy/" class="text-neutral-400 transition hover:text-white">Privacy Policy</a>
           <button type="button" data-copy-email="milkdogdev@gmail.com" class="copy-email-btn text-neutral-400 transition hover:text-white" title="Click to copy email">milkdogdev@gmail.com</button>
         </div>
       </div>
@@ -628,27 +555,13 @@
     </button>
   </div>
 
-  <!-- Privacy Policy Modal -->
-  <div id="privacyModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/85 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="privacyTitle">
-    <div class="w-full max-w-md rounded-2xl border border-white/15 bg-[#101218] p-6 shadow-2xl">
-      <div class="flex items-center justify-between border-b border-white/10 pb-3">
-        <h2 id="privacyTitle" class="text-sm font-semibold text-white">Privacy Policy</h2>
-        <button id="closePrivacyBtn" type="button" class="flex h-7 w-7 items-center justify-center rounded-full bg-white/10 text-neutral-300 transition hover:bg-white/20 hover:text-white" aria-label="Close">
-          <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-      <div class="mt-4 space-y-3 text-xs leading-relaxed text-neutral-300">
-        <p class="font-mono text-[11px] text-neutral-500">Updated December 2026</p>
-        <p><strong class="text-white">Camera:</strong> Used solely for scanning trading cards.</p>
-        <p><strong class="text-white">On-device processing:</strong> All camera frames and card scans are processed locally on your device. Miror does not collect personal information, require accounts, or upload your photos. Your collection stays on your device.</p>
-        <p><strong class="text-white">Network &amp; links:</strong> Internet access is used only to download public card images, catalog/pricing updates, and when you open external marketplace links (TCGplayer, Cardmarket, or eBay; some links may be affiliate links).</p>
-        <p><strong class="text-white">Contact:</strong> <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-white underline decoration-white/30 underline-offset-2 transition hover:text-[#b4f2ff]">Discord community</a> or <button type="button" data-copy-email="milkdogdev@gmail.com" class="copy-email-btn text-white underline decoration-white/30 underline-offset-2 transition hover:text-[#b4f2ff]">milkdogdev@gmail.com</button></p>
-      </div>
-    </div>
-  </div>
-
   <script>
     (function () {
+      if (window.location.hash === '#privacy' || window.location.hash === '#privacy-policy') {
+        window.location.replace('./privacy/');
+        return;
+      }
+
       const brandIconImg = document.getElementById('brandIconImg');
       const brandIconFallback = document.getElementById('brandIconFallback');
       if (brandIconImg && brandIconFallback) {
@@ -656,41 +569,6 @@
           brandIconImg.classList.add('hidden');
           brandIconFallback.classList.remove('hidden');
         });
-      }
-
-      const overviewView = document.getElementById('overviewView');
-      const learnView = document.getElementById('learnView');
-      const learnNavBtn = document.getElementById('learnNavBtn');
-      const inlineLearnBtn = document.getElementById('inlineLearnBtn');
-      const backOverviewBtn = document.getElementById('backOverviewBtn');
-      const brandHomeBtn = document.getElementById('brandHomeBtn');
-
-      let updateDotZones = () => {};
-
-      function setView(mode) {
-        const isLearn = mode === 'learn';
-        overviewView.classList.toggle('hidden', isLearn);
-        learnView.classList.toggle('hidden', !isLearn);
-        learnNavBtn.textContent = isLearn ? 'Overview' : 'Learn Miror';
-        try {
-          if (isLearn) {
-            if (window.location.hash !== '#learn') window.history.replaceState(null, '', '#learn');
-          } else if (window.location.hash === '#learn') {
-            window.history.replaceState(null, '', '#');
-          }
-        } catch (e) {}
-        requestAnimationFrame(updateDotZones);
-      }
-
-      learnNavBtn.addEventListener('click', () => {
-        setView(learnView.classList.contains('hidden') ? 'learn' : 'overview');
-      });
-      inlineLearnBtn.addEventListener('click', () => setView('learn'));
-      backOverviewBtn.addEventListener('click', () => setView('overview'));
-      brandHomeBtn.addEventListener('click', () => setView('overview'));
-
-      if (window.location.hash === '#learn') {
-        setView('learn');
       }
 
       const preloaded = Array.from(document.querySelectorAll('.preload-shot'));
@@ -747,34 +625,13 @@
         if (e.target === lightbox) closeLightbox();
       });
 
-      const privacyModal = document.getElementById('privacyModal');
-      const openPrivacyBtn = document.getElementById('openPrivacyBtn');
-      const footerPrivacyBtn = document.getElementById('footerPrivacyBtn');
-      const closePrivacyBtn = document.getElementById('closePrivacyBtn');
-
-      function openPrivacy() {
-        privacyModal.classList.remove('hidden');
-        privacyModal.classList.add('flex');
-      }
-      function closePrivacy() {
-        privacyModal.classList.add('hidden');
-        privacyModal.classList.remove('flex');
-      }
-
-      openPrivacyBtn.addEventListener('click', openPrivacy);
-      footerPrivacyBtn.addEventListener('click', openPrivacy);
-      closePrivacyBtn.addEventListener('click', closePrivacy);
-      privacyModal.addEventListener('click', (e) => {
-        if (e.target === privacyModal) closePrivacy();
-      });
-
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
           closeLightbox();
-          closePrivacy();
-        } else if (learnView.classList.contains('hidden')) {
-          if (e.key === 'ArrowLeft') setActiveShot(currentIdx - 1);
-          if (e.key === 'ArrowRight') setActiveShot(currentIdx + 1);
+        } else if (e.key === 'ArrowLeft') {
+          setActiveShot(currentIdx - 1);
+        } else if (e.key === 'ArrowRight') {
+          setActiveShot(currentIdx + 1);
         }
       });
 
@@ -862,9 +719,8 @@
           });
         }
 
-        updateDotZones = function () {
-          const isOverview = !overviewView.classList.contains('hidden');
-          if (isOverview && phoneStageBox) {
+        function updateDotZones() {
+          if (phoneStageBox) {
             const r = phoneStageBox.getBoundingClientRect();
             phoneRect = {
               left: r.left - 18,
@@ -875,9 +731,8 @@
           } else {
             phoneRect = null;
           }
-          const textEl = isOverview ? heroCopyCol : learnView;
-          if (textEl) {
-            const r = textEl.getBoundingClientRect();
+          if (heroCopyCol) {
+            const r = heroCopyCol.getBoundingClientRect();
             copyRect = {
               left: r.left - 12,
               right: r.right + 12,
@@ -887,7 +742,7 @@
           } else {
             copyRect = null;
           }
-        };
+        }
 
         function resizeCanvas() {
           width = window.innerWidth;
