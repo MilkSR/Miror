@@ -1,5 +1,7 @@
 # Miror Link
 
+**[miror.dog](https://miror.dog/)** · **[Repository Root](../../README.md)** · **[Discord](https://discord.com/invite/qJRqXfSZ3n)**
+
 Miror is a card scanner and collection manager for Pokemon TCG collectors. Point
 the camera at a card, let Miror identify it, save the scan, and keep track of the
 physical collection that is actually in your hands.

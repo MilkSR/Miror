@@ -1,0 +1,34 @@
+# Miror: Offline Trading Card Scanner
+
+> Miror (Miror: Trading Card Scanner, built by milkdog) is an offline-first trading card scanner and collection organizer for mobile devices. It runs card recognition locally on your phone with unlimited scans, no account required, and local collection ownership.
+
+## Supported Cards and Languages
+
+- Currently supports nearly all Western-language Pokemon trading cards (English, French, German, Spanish, Italian, Portuguese, and other Western printings).
+- Magic: The Gathering support is planned next.
+- Miror is an independent, unofficial camera utility and collection organizer and is not affiliated with any trading card game publisher or trademark holder.
+
+## Core Capabilities
+
+- Offline on-device scanning: works with zero cell signal, including in Airplane Mode or crowded card shows.
+- Scanning modes: single-card live camera lock-on, hands-free Batch Scan for rapid stacks, and multi-card capture.
+- Printing verification: compare your actual card photo side-by-side against the reference card to verify exact printing, set, and card number.
+- Offline price snapshots: bundled reference prices from the latest update provide a quick offline ballpark, paired with direct links to live TCGplayer, Cardmarket, and eBay listings when online (some outbound marketplace links may be affiliate links).
+- Local collection organizer: browse by set, toggle between your own card photos and clean reference scans, search offline by name, set, or card number, and export anytime to CSV or ZIP backups.
+- Miror Link: direct nearby peer-to-peer read-only collection browsing between two collectors without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, and the production Miror Link implementation is source-available on GitHub.
+
+## Platform Availability
+
+- Android: Closed beta available now. Testers first join the Google Group (https://groups.google.com/g/mirortcg) with their Play Store account, then install from Google Play (https://play.google.com/store/apps/details?id=com.selenite.scanner).
+- iOS: In development. Updates and TestFlight announcements are shared in the Miror Discord.
+
+## Official Links
+
+- Website: https://miror.dog/
+- Privacy Policy: https://miror.dog/privacy/
+- Android Tester Group: https://groups.google.com/g/mirortcg
+- Google Play Store: https://play.google.com/store/apps/details?id=com.selenite.scanner
+- Discord Community: https://discord.com/invite/qJRqXfSZ3n
+- GitHub Repository (Miror Link source): https://github.com/MilkSR/Miror
+- Miror Link Documentation: https://github.com/MilkSR/Miror/tree/main/docs/miror-link
+- Contact Email: milkdogdev@gmail.com

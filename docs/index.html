@@ -7,22 +7,38 @@
   <meta name="description" content="Miror is an offline trading card scanner and collection organizer for Western-language Pokémon cards (Magic: The Gathering planned next). Scan single cards or stacks without signal, check ballpark offline price snapshots, share nearby with Miror Link, and export to CSV or ZIP." />
   <meta name="keywords" content="offline Pokemon card scanner, offline trading card scanner, Western language Pokemon card scanner, free TCG card scanner, Miror TCG, Miror Link" />
   <meta name="robots" content="index, follow" />
+  <meta name="application-name" content="Miror" />
   <meta name="theme-color" content="#08090d" />
 
   <link rel="canonical" href="https://miror.dog/" />
+  <link rel="alternate" type="text/plain" href="https://miror.dog/llms.txt" title="Miror LLM summary" />
   <link rel="icon" type="image/png" sizes="48x48" href="./favicon-48.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="apple-touch-icon" sizes="192x192" href="./icon-192.png" />
 
   <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Miror" />
   <meta property="og:url" content="https://miror.dog/" />
   <meta property="og:title" content="Miror: Offline Trading Card Scanner" />
   <meta property="og:description" content="Scan Western-language Pokémon cards right on your phone, even offline at card shows. Free, local, no account required." />
-  <meta property="og:image" content="https://miror.dog/icon-512.png" />
-  <meta name="twitter:card" content="summary" />
+  <meta property="og:image" content="https://miror.dog/og-card.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Miror TCG Scanner: Scan cards offline. Keep them on your phone." />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Miror: Offline Trading Card Scanner" />
-  <meta name="twitter:description" content="Scan cards offline. Keep them on your phone." />
-  <meta name="twitter:image" content="https://miror.dog/icon-512.png" />
+  <meta name="twitter:description" content="Scan Western-language Pokémon cards offline on your phone. Unlimited scans, no account required." />
+  <meta name="twitter:image" content="https://miror.dog/og-card.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebSite",
+    "name": "Miror",
+    "alternateName": ["Miror TCG Scanner", "Miror Card Scanner", "miror.dog"],
+    "url": "https://miror.dog/"
+  }
+  </script>
 
   <script type="application/ld+json">
   {
@@ -31,9 +47,14 @@
     "name": "Miror: Trading Card Scanner",
     "alternateName": ["Miror", "Miror TCG Scanner"],
     "url": "https://miror.dog/",
+    "image": "https://miror.dog/icon-512.png",
+    "screenshot": "https://miror.dog/og-card.png",
+    "installUrl": "https://play.google.com/store/apps/details?id=com.selenite.scanner",
+    "downloadUrl": "https://play.google.com/store/apps/details?id=com.selenite.scanner",
     "sameAs": [
       "https://github.com/MilkSR/Miror",
-      "https://discord.com/invite/qJRqXfSZ3n"
+      "https://discord.com/invite/qJRqXfSZ3n",
+      "https://play.google.com/store/apps/details?id=com.selenite.scanner"
     ],
     "applicationCategory": "UtilitiesApplication",
     "operatingSystem": "Android (Google Play Beta), iOS (in development)",
@@ -77,19 +98,19 @@
       {
         "@context": "https://schema.org",
         "@type": "Question",
-        "name": "Does Miror require an account or subscription?",
+        "name": "Which cards and languages does Miror support?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No. Miror is free to use with unlimited single and multi-card scans and no account required. Optional outbound marketplace links (TCGplayer, Cardmarket, eBay) may include affiliate links."
+          "text": "Miror currently supports nearly all Western-language Pokémon cards, with Magic: The Gathering support planned next. It handles single-card live scanning, hands-free Batch Scan for stacks, and multi-card capture."
         }
       },
       {
         "@context": "https://schema.org",
         "@type": "Question",
-        "name": "Which cards and languages does Miror support?",
+        "name": "Does Miror require an account or subscription?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Miror currently supports nearly all Western-language Pokémon cards, with Magic: The Gathering support planned next. It handles single-card live scanning, Batch Scan for stacks, and multi-card capture."
+          "text": "No. Miror is free to use with unlimited scans, local collection storage, CSV and ZIP export, and no account or sign-up wall. Optional outbound marketplace links (TCGplayer, Cardmarket, eBay) may include affiliate links."
         }
       },
       {
@@ -98,7 +119,7 @@
         "name": "What is Miror Link?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Miror Link lets two nearby collectors connect directly to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary and local photos load on demand."
+          "text": "Miror Link lets two nearby collectors connect directly to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary and local card photos load on demand."
         }
       }
     ]
@@ -195,6 +216,49 @@
       border: 1px solid rgba(255, 255, 255, 0.11);
       -webkit-backdrop-filter: blur(12px);
       backdrop-filter: blur(12px);
+    }
+    .faq-item {
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .faq-item summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.85rem 0;
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: #d4d4d4;
+      transition: color 150ms ease;
+    }
+    .faq-item summary::-webkit-details-marker {
+      display: none;
+    }
+    .faq-item summary:hover {
+      color: #ffffff;
+    }
+    .faq-item summary::after {
+      content: '+';
+      font-size: 1rem;
+      line-height: 1;
+      color: #737373;
+      flex-shrink: 0;
+    }
+    .faq-item[open] summary {
+      color: #ffffff;
+    }
+    .faq-item[open] summary::after {
+      content: '\2212';
+      color: #b4f2ff;
+    }
+    .faq-body {
+      padding: 0 0 0.95rem;
+      max-width: 44rem;
+      font-size: 0.8125rem;
+      line-height: 1.65;
+      color: #a3a3a3;
     }
 
     /* Layout & positioning */
@@ -305,6 +369,7 @@
     .py-4 { padding-top: 1rem; padding-bottom: 1rem; }
     .py-6 { padding-top: 1.5rem; padding-bottom: 1.5rem; }
     .pb-3 { padding-bottom: 0.75rem; }
+    .pt-6 { padding-top: 1.5rem; }
     .text-left { text-align: left; }
     .text-center { text-align: center; }
     .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
@@ -521,10 +586,41 @@
       </div>
     </main>
 
-    <footer class="mt-10 border-t border-white/10 py-6 text-xs text-neutral-500">
+    <section aria-label="Frequently asked questions" class="mt-10 border-t border-white/10 pt-6">
+      <h2 class="text-xs font-medium uppercase tracking-wider text-neutral-500">Common questions</h2>
+      <div class="mt-2">
+        <details class="faq-item">
+          <summary>Does Miror work offline at card shows with no cell signal?</summary>
+          <p class="faq-body">
+            Yes. Card scanning, collection search, and bundled price snapshots from the latest update work offline on your phone, even in Airplane Mode or crowded convention halls. Because offline prices reflect the last bundled snapshot rather than a live feed, Miror also includes direct links to live TCGplayer, Cardmarket, and eBay listings when you have signal.
+          </p>
+        </details>
+        <details class="faq-item">
+          <summary>Which cards and languages does Miror support?</summary>
+          <p class="faq-body">
+            Miror currently supports nearly all Western-language Pokémon cards, with Magic: The Gathering support planned next. It handles single-card live scanning, hands-free Batch Scan for stacks, and multi-card capture.
+          </p>
+        </details>
+        <details class="faq-item">
+          <summary>Does Miror require an account or subscription?</summary>
+          <p class="faq-body">
+            No. Miror is free to use with unlimited scans, local collection storage, CSV and ZIP export, and no account or sign-up wall. Optional outbound marketplace links (TCGplayer, Cardmarket, eBay) may include affiliate links. See our <a href="./privacy/" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Privacy Policy</a> for details.
+          </p>
+        </details>
+        <details class="faq-item">
+          <summary>What is Miror Link?</summary>
+          <p class="faq-body">
+            Miror Link lets two nearby collectors connect directly to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary and local card photos load on demand. Read the source-available <a href="https://github.com/MilkSR/Miror/tree/main/docs/miror-link" target="_blank" rel="noopener noreferrer" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Miror Link documentation on GitHub</a>.
+          </p>
+        </details>
+      </div>
+    </section>
+
+    <footer class="mt-6 py-6 text-xs text-neutral-500">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <span>Miror: Trading Card Scanner &middot; Built by milkdog</span>
         <div class="flex items-center gap-4">
+          <a href="https://github.com/MilkSR/Miror" target="_blank" rel="noopener noreferrer" class="text-neutral-400 transition hover:text-white">GitHub</a>
           <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-neutral-400 transition hover:text-white">Discord</a>
           <a href="./privacy/" class="text-neutral-400 transition hover:text-white">Privacy Policy</a>
           <button type="button" data-copy-email="milkdogdev@gmail.com" class="copy-email-btn text-neutral-400 transition hover:text-white" title="Click to copy email">milkdogdev@gmail.com</button>

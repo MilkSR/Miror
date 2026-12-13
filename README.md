@@ -2,6 +2,8 @@
 
 <img src="images/title.svg" width="420" height="50" alt="Miror TCG Scanner" />
 
+**[miror.dog](https://miror.dog/)** · **[Android Beta (Tester Group)](https://groups.google.com/g/mirortcg)** · **[Google Play](https://play.google.com/store/apps/details?id=com.selenite.scanner)** · **[Discord](https://discord.com/invite/qJRqXfSZ3n)** · **[Privacy Policy](https://miror.dog/privacy/)**
+
 Miror is a card scanner and collection manager for Pokemon TCG collectors. Point
 the camera at a card, let Miror identify it, save the scan, track the copy you
 actually own, and keep the collection useful after the card is off the table.
