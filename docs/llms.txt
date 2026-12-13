@@ -4,19 +4,19 @@
 
 ## Supported Cards and Languages
 
-- Currently supports nearly all Western-language Pokemon trading cards (English, French, German, Spanish, Italian, Portuguese, and other Western printings).
+- Currently supports nearly all Western-language Pokemon trading cards (English, French, Spanish, German, Italian, and Brazilian Portuguese). Asian-language sets (such as Japanese, Korean, and Chinese) are not supported yet.
 - Magic: The Gathering support is planned next.
 - Miror is an independent, unofficial camera utility and collection organizer and is not affiliated with any trading card game publisher or trademark holder.
 
 ## Offline vs. Online Behavior
 
-- Works offline on-device: camera card detection and identification, saving your own captured card photos, browsing/editing/searching your local collection, rough bundled price snapshots from the latest update, Collectr CSV import, CSV and ZIP backup exports, and Miror Link nearby peer-to-peer sharing.
-- Requires an internet connection: catalog reference card images (fetched via API on demand rather than bundled into a multi-gigabyte download), content package updates, and live marketplace listings on TCGplayer, Cardmarket, and eBay (some outbound marketplace links may be affiliate links).
+- Works offline on-device: camera card detection and identification, saving your own captured card photos, tracking raw or graded copies, browsing/editing/searching your local collection, rough bundled price snapshots from the latest update, Collectr CSV import, CSV and ZIP backup exports, and Miror Link phone-to-phone sharing.
+- Requires an internet connection: refreshing current market prices on demand, catalog reference card images (fetched via API on demand rather than bundled into a multi-gigabyte download), content package updates, and live marketplace/comp listings on PriceCharting, TCGplayer, Cardmarket, and eBay sold listings (some outbound marketplace links may be affiliate links).
 
 ## Core Capabilities
 
 - Scanning modes: single-card live camera lock-on, hands-free Batch Scan for stacks, and multi-card capture.
-- Card logging & pricing: record printing and condition details, view rough bundled price estimates offline, compare your saved photo against API-fetched reference card art when online, and jump straight to live TCGplayer, Cardmarket, or eBay listings.
+- Card logging & pricing: record printing, raw condition, or graded slab scores, refresh market prices when online (with bundled fallback estimates offline), compare your saved photo against API-fetched reference card art, and jump straight to PriceCharting, TCGplayer, Cardmarket, or eBay sold listings.
 - Local collection organizer: browse by set using your own saved card photos (or toggle reference card art when connected), search locally by name, set, or card number, import existing Western-language Pokemon collections from a Collectr CSV, and export anytime to CSV or ZIP backups.
 - Miror Link: direct nearby peer-to-peer read-only collection browsing between two collectors without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, and the production Miror Link implementation is source-available on GitHub.
 
