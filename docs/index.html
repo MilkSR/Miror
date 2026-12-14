@@ -206,6 +206,36 @@
       background-clip: text;
       color: transparent;
     }
+    .miror-wordmark {
+      font-size: 1.625rem;
+      line-height: 1.1;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      background-image: repeating-linear-gradient(
+        90deg,
+        #35e7ff 0px,
+        #9cffe0 52.8px,
+        #d7beff 114.4px,
+        #b8f8ff 158.4px,
+        #35e7ff 220px
+      );
+      background-size: 220px 100%;
+      background-position: 0 0;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: mirorWordmarkChase 4.2s linear infinite;
+    }
+    @keyframes mirorWordmarkChase {
+      from { background-position: 0 0; }
+      to { background-position: 220px 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .miror-wordmark {
+        animation: none;
+        background-position: 77px 0;
+      }
+    }
     .holo-pill {
       border: 1px solid rgba(255, 255, 255, 0.24);
       background: rgba(14, 15, 22, 0.68);
@@ -575,6 +605,7 @@
     .group:hover .group-hover\:scale-\[1\.01\] { transform: scale(1.01); }
 
     @media (min-width: 640px) {
+      .miror-wordmark { font-size: 1.875rem; }
       .stage-frame { width: 259px; }
       .stage-viewport { height: 516px; }
       .stage-tab { padding: 0.375rem 0.725rem; }
@@ -626,26 +657,7 @@
             <circle cx="12" cy="11" r="2.5" />
           </svg>
         </span>
-        <div class="w-[225px] sm:w-[275px]">
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 50" fill="none" class="block h-auto w-full" role="img" aria-label="Miror TCG Scanner">
-            <defs>
-              <linearGradient id="mirorTitleHolo" x1="0" y1="0" x2="115" y2="36" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#b4f2ff" />
-                <stop offset="50%" stop-color="#e2ccff" />
-                <stop offset="100%" stop-color="#ffd0ec" />
-              </linearGradient>
-              <linearGradient id="mirorLineHolo" x1="0" y1="48" x2="420" y2="48" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#b4f2ff" stop-opacity="0.55" />
-                <stop offset="35%" stop-color="#e2ccff" stop-opacity="0.35" />
-                <stop offset="100%" stop-color="#3d444d" stop-opacity="0.6" />
-              </linearGradient>
-            </defs>
-            <text x="0" y="32" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="32" font-weight="600">
-              <tspan fill="url(#mirorTitleHolo)">Miror</tspan><tspan fill="#e6edf3"> TCG Scanner</tspan>
-            </text>
-            <line x1="0" y1="48" x2="420" y2="48" stroke="url(#mirorLineHolo)" stroke-width="1" />
-          </svg>
-        </div>
+        <span class="miror-wordmark">Miror</span>
       </a>
 
       <nav class="flex items-center gap-4 text-xs text-neutral-400 sm:gap-5" aria-label="Primary">
