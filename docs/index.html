@@ -386,6 +386,13 @@
       color: #737373;
       padding-left: 0.15rem;
     }
+    .hero-title {
+      font-size: 2.25rem;
+      line-height: 1.08;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      color: #ffffff;
+    }
     .hero-grid {
       display: grid;
       gap: 2rem;
@@ -396,11 +403,11 @@
       flex-direction: column;
       align-items: center;
     }
-    @media (min-width: 1024px) {
+    @media (min-width: 672px) {
       .hero-grid {
-        grid-template-columns: minmax(0, 1fr) 372px;
-        column-gap: 3rem;
-        row-gap: 1.75rem;
+        grid-template-columns: minmax(0, 1fr) 288px;
+        column-gap: 1.75rem;
+        row-gap: 1.5rem;
       }
       .hero-intro {
         grid-column: 1;
@@ -416,6 +423,17 @@
         grid-column: 2;
         grid-row: 1 / 3;
         align-self: center;
+      }
+    }
+    @media (min-width: 900px) {
+      .hero-title {
+        font-size: 3rem;
+        line-height: 1.06;
+      }
+      .hero-grid {
+        grid-template-columns: minmax(0, 1fr) 372px;
+        column-gap: 3rem;
+        row-gap: 1.75rem;
       }
     }
     .install-box {
@@ -486,7 +504,7 @@
       gap: 0.5rem;
       margin-top: 0.875rem;
     }
-    @media (min-width: 440px) {
+    @media (min-width: 440px) and (max-width: 671px), (min-width: 820px) {
       .install-steps {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -583,10 +601,10 @@
       grid-template-columns: minmax(0, 1fr);
       gap: 1.25rem;
     }
-    @media (min-width: 1024px) {
+    @media (min-width: 672px) {
       .qa-section {
         grid-template-columns: repeat(12, minmax(0, 1fr));
-        column-gap: 3rem;
+        column-gap: 2rem;
         align-items: start;
       }
       .qa-head {
@@ -595,6 +613,11 @@
       }
       .qa-list {
         grid-column: 5 / 13;
+      }
+    }
+    @media (min-width: 900px) {
+      .qa-section {
+        column-gap: 3rem;
       }
     }
     .qa-heading {
@@ -778,9 +801,6 @@
 
     @media (min-width: 640px) {
       .miror-wordmark { font-size: 1.875rem; }
-      .stage-frame { width: 269px; }
-      .stage-viewport { height: 516px; }
-      .stage-tab { padding: 0.375rem 0.725rem; }
       .sm\:col-span-2 { grid-column: span 2 / span 2; }
       .sm\:h-12 { height: 3rem; }
       .sm\:w-12 { width: 3rem; }
@@ -793,9 +813,13 @@
       .sm\:px-8 { padding-left: 2rem; padding-right: 2rem; }
       .sm\:py-8 { padding-top: 2rem; padding-bottom: 2rem; }
       .sm\:text-4xl { font-size: 2.25rem; line-height: 2.5rem; }
-      .sm\:text-5xl { font-size: 3rem; line-height: 1.08; }
       .sm\:text-lg { font-size: 1.125rem; line-height: 1.75rem; }
-      .sm\:leading-\[1\.06\] { line-height: 1.06; }
+    }
+
+    @media (min-width: 900px) {
+      .stage-frame { width: 269px; }
+      .stage-viewport { height: 516px; }
+      .stage-tab { padding: 0.375rem 0.725rem; }
     }
 
     @media (min-width: 1024px) {
@@ -850,7 +874,7 @@
       <div class="hero-grid">
 
         <div id="heroIntro" class="hero-intro">
-          <h1 class="text-4xl font-bold tracking-tight text-white sm:text-5xl sm:leading-[1.06]">
+          <h1 class="hero-title">
             Scan cards instantly.<br />
             Free. No scan limits.
           </h1>
@@ -1212,7 +1236,7 @@
       function syncStageSize(idx) {
         if (!stageBoxEl || !stageZoomBtn || !slides[idx]) return;
         const aspect = parseFloat(slides[idx].dataset.aspect || '0.4944');
-        const baseH = window.innerWidth >= 640 ? 516 : 460;
+        const baseH = window.innerWidth >= 900 ? 516 : (window.innerWidth >= 672 ? 440 : 460);
         const maxW = (heroStageEl && heroStageEl.clientWidth) ? heroStageEl.clientWidth : (window.innerWidth - 40);
         const idealW = Math.round(baseH * aspect) + 14;
         const targetW = Math.min(maxW, idealW);
