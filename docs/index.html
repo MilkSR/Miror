@@ -152,8 +152,12 @@
       margin: 0;
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       background-color: #08090d;
-      color: #f2f3f5;
+      color: #ffffff;
       overflow-x: hidden;
+    }
+    ::selection {
+      background-color: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
     }
     h1, h2, h3, p {
       margin: 0;
@@ -181,7 +185,7 @@
       cursor: pointer;
     }
     a:focus-visible, button:focus-visible, summary:focus-visible {
-      outline: 2px solid #b4f2ff;
+      outline: 2px solid #ffffff;
       outline-offset: 2px;
     }
     img, svg, canvas {
@@ -196,20 +200,19 @@
     /* Brand surfaces */
     .miror-backdrop {
       background:
-        radial-gradient(60% 42% at 15% 10%, rgba(92, 168, 198, 0.055) 0%, transparent 65%),
-        radial-gradient(55% 42% at 85% 18%, rgba(148, 130, 196, 0.045) 0%, transparent 65%),
+        radial-gradient(60% 45% at 50% 0%, rgba(255, 255, 255, 0.03) 0%, transparent 70%),
         #08090d;
     }
     .holo-frame {
       padding: 2px;
-      border-radius: 1.25rem;
+      border-radius: 1.75rem;
       background: linear-gradient(135deg, rgba(168, 240, 255, 0.72), rgba(215, 190, 255, 0.68), rgba(156, 255, 224, 0.72));
       box-shadow:
         0 0 18px -6px rgba(168, 240, 255, 0.14),
         0 0 28px -10px rgba(215, 190, 255, 0.11);
     }
     .stage-inner-radius {
-      border-radius: calc(1.25rem - 2px);
+      border-radius: calc(1.75rem - 2px);
     }
     .miror-wordmark {
       font-size: 1.625rem;
@@ -288,9 +291,9 @@
       display: inline-flex;
       align-items: center;
       gap: 0.25rem;
-      border-radius: 0.5rem;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      background-color: #111318;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background-color: #121214;
       padding: 0.25rem;
       font-size: 0.75rem;
       line-height: 1rem;
@@ -301,8 +304,8 @@
       bottom: 0.25rem;
       left: 0;
       width: 0;
-      border-radius: 0.375rem;
-      background-color: #f5f5f7;
+      border-radius: 9999px;
+      background-color: #ffffff;
       transform: translate3d(0, 0, 0);
       transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 200ms cubic-bezier(0.22, 1, 0.36, 1);
       will-change: transform, width;
@@ -315,10 +318,10 @@
     .stage-tab {
       position: relative;
       z-index: 1;
-      border-radius: 0.375rem;
+      border-radius: 9999px;
       padding: 0.375rem 0.5rem;
       font-weight: 500;
-      color: #b5b8c2;
+      color: #ffffff;
       transition: color 150ms ease;
       -webkit-tap-highlight-color: transparent;
       user-select: none;
@@ -328,7 +331,7 @@
     }
     .stage-tab.is-active,
     .stage-tab.is-active:hover {
-      color: #08090d;
+      color: #000000;
     }
     .faq-item {
       border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -343,7 +346,7 @@
       padding: 0.85rem 0;
       font-size: 0.875rem;
       font-weight: 500;
-      color: #d4d4d4;
+      color: #ffffff;
       transition: color 150ms ease;
     }
     .faq-item summary::-webkit-details-marker {
@@ -356,7 +359,7 @@
       content: '+';
       font-size: 1rem;
       line-height: 1;
-      color: #737373;
+      color: #a3a3a3;
       flex-shrink: 0;
     }
     .faq-item[open] summary {
@@ -364,7 +367,7 @@
     }
     .faq-item[open] summary::after {
       content: '\2212';
-      color: #b4f2ff;
+      color: #ffffff;
     }
     .faq-body {
       padding: 0 0 0.95rem;
@@ -429,10 +432,10 @@
     .install-card {
       display: flex;
       flex-direction: column;
-      border-radius: 0.625rem;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      background-color: #111318;
-      padding: 1rem;
+      border-radius: 1.25rem;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background-color: #121214;
+      padding: 1.125rem;
     }
     .install-card-head {
       display: flex;
@@ -443,11 +446,11 @@
     .install-card-title {
       font-size: 0.9375rem;
       font-weight: 600;
-      color: #f5f5f7;
+      color: #ffffff;
     }
     .install-card-sub {
       font-size: 0.75rem;
-      color: #8b909c;
+      color: #a3a3a3;
     }
     .install-actions {
       display: flex;
@@ -460,40 +463,40 @@
       align-items: center;
       justify-content: center;
       width: 100%;
-      border-radius: 0.5rem;
-      background-color: #f5f5f7;
-      padding: 0.55rem 0.875rem;
+      border-radius: 9999px;
+      background-color: #ffffff;
+      padding: 0.6rem 1.125rem;
       font-size: 0.8125rem;
       font-weight: 600;
-      color: #08090d;
+      color: #000000;
       transition: background-color 150ms ease;
     }
     .btn-step-primary:hover {
-      background-color: #e2e4e9;
+      background-color: #e5e5e5;
     }
     .btn-step-secondary {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       width: 100%;
-      border-radius: 0.5rem;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background-color: #161922;
-      padding: 0.55rem 0.875rem;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background-color: #18181b;
+      padding: 0.6rem 1.125rem;
       font-size: 0.8125rem;
       font-weight: 500;
-      color: #f2f3f5;
+      color: #ffffff;
       transition: border-color 150ms ease, background-color 150ms ease;
     }
     .btn-step-secondary:hover {
-      border-color: rgba(255, 255, 255, 0.28);
-      background-color: #1d212d;
+      border-color: rgba(255, 255, 255, 0.45);
+      background-color: #222226;
     }
     .install-note {
       margin-top: 0.75rem;
       font-size: 0.75rem;
       line-height: 1.5;
-      color: #9ca1ad;
+      color: #a3a3a3;
     }
     .icon-btn {
       display: flex;
@@ -501,15 +504,15 @@
       width: 2.25rem;
       align-items: center;
       justify-content: center;
-      border-radius: 0.5rem;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background-color: #111318;
-      color: #f5f5f7;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background-color: #141416;
+      color: #ffffff;
       transition: border-color 150ms ease, background-color 150ms ease;
     }
     .icon-btn:hover {
-      border-color: rgba(255, 255, 255, 0.32);
-      background-color: #1c202b;
+      border-color: rgba(255, 255, 255, 0.45);
+      background-color: #222226;
     }
     .icon-btn-primary {
       display: flex;
@@ -517,13 +520,13 @@
       width: 2.25rem;
       align-items: center;
       justify-content: center;
-      border-radius: 0.5rem;
-      background-color: #f5f5f7;
-      color: #08090d;
+      border-radius: 9999px;
+      background-color: #ffffff;
+      color: #000000;
       transition: background-color 150ms ease;
     }
     .icon-btn-primary:hover {
-      background-color: #e2e4e9;
+      background-color: #e5e5e5;
     }
 
     /* Layout & positioning */
@@ -601,7 +604,7 @@
     .gap-y-2 { row-gap: 0.5rem; }
     .space-y-3 > :not([hidden]) ~ :not([hidden]) { margin-top: 0.75rem; }
     .overflow-hidden { overflow: hidden; }
-    .rounded-lg { border-radius: 0.5rem; }
+    .rounded-xl { border-radius: 0.75rem; }
     .border { border-width: 1px; }
     .border-b { border-bottom-width: 1px; }
     .border-t { border-top-width: 1px; }
@@ -610,7 +613,7 @@
     .border-white\/20 { border-color: rgba(255, 255, 255, 0.2); }
 
     /* Backgrounds & typography */
-    .bg-\[\#111318\] { background-color: #111318; }
+    .bg-\[\#121214\] { background-color: #121214; }
     .bg-black { background-color: #000000; }
     .bg-black\/90 { background-color: rgba(0, 0, 0, 0.92); }
     .object-cover { object-fit: cover; }
@@ -644,20 +647,11 @@
     .leading-relaxed { line-height: 1.625; }
     .tracking-tight { letter-spacing: -0.025em; }
     .tracking-wider { letter-spacing: 0.05em; }
-    .text-neutral-200 { color: #e5e5e5; }
-    .text-neutral-300 { color: #d4d4d4; }
     .text-neutral-400 { color: #a3a3a3; }
     .text-neutral-500 { color: #737373; }
     .text-neutral-600 { color: #525252; }
     .text-white { color: #ffffff; }
-    .text-\[\#08090d\] { color: #08090d; }
-    .text-\[\#4ade80\] { color: #4ade80; }
-    .text-\[\#a7f3d0\] { color: #a7f3d0; }
-    .text-\[\#b4f2ff\] { color: #b4f2ff; }
-    .text-\[\#e2ccff\] { color: #e2ccff; }
-    .text-\[\#ffd0ec\] { color: #ffd0ec; }
     .underline { text-decoration-line: underline; }
-    .decoration-white\/25 { text-decoration-color: rgba(255, 255, 255, 0.25); }
     .decoration-white\/30 { text-decoration-color: rgba(255, 255, 255, 0.3); }
     .underline-offset-2 { text-underline-offset: 2px; }
     .antialiased { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
@@ -667,10 +661,6 @@
       transition-duration: 150ms;
     }
     .duration-200 { transition-duration: 200ms; }
-    .selection\:bg-\[\#b4f2ff\]\/25 *::selection,
-    .selection\:bg-\[\#b4f2ff\]\/25::selection { background-color: rgba(180, 242, 255, 0.25); }
-    .selection\:text-white *::selection,
-    .selection\:text-white::selection { color: #ffffff; }
     .hover\:text-white:hover { color: #ffffff; }
     .group:hover .group-hover\:scale-\[1\.01\] { transform: scale(1.01); }
 
@@ -706,14 +696,14 @@
     }
   </style>
 </head>
-<body class="miror-backdrop min-h-screen antialiased selection:bg-[#b4f2ff]/25 selection:text-white">
+<body class="miror-backdrop min-h-screen antialiased">
   <canvas id="mirorDots" class="pointer-events-none fixed inset-0 z-0" aria-hidden="true"></canvas>
 
   <div class="relative z-10 mx-auto flex min-h-screen max-w-5xl flex-col px-5 sm:px-8">
 
     <header class="flex flex-wrap items-center justify-between gap-4 py-6 text-sm">
       <a href="./" class="flex items-center gap-3.5 text-left">
-        <span class="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/15 bg-[#111318] sm:h-12 sm:w-12">
+        <span class="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/15 bg-[#121214] sm:h-12 sm:w-12">
           <img
             id="brandIconImg"
             src="./icon-192.png"
@@ -722,7 +712,7 @@
             alt="Miror app icon"
             class="h-full w-full object-cover"
           />
-          <svg id="brandIconFallback" class="hidden h-6 w-6 text-[#b4f2ff]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg id="brandIconFallback" class="hidden h-6 w-6 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="5" y="3" width="14" height="18" rx="2.5" />
             <circle cx="12" cy="11" r="2.5" />
           </svg>
@@ -747,10 +737,10 @@
         <div id="heroIntro" class="hero-intro">
           <h1 class="text-4xl font-bold tracking-tight text-white sm:text-6xl sm:leading-[1.06]">
             Scan cards instantly.<br />
-            <span class="text-neutral-300">Free. No scan limits.</span>
+            Free. No scan limits.
           </h1>
 
-          <p class="mt-4 max-w-lg text-base leading-relaxed text-neutral-300 sm:mt-6 sm:text-lg">
+          <p class="mt-4 max-w-lg text-base leading-relaxed text-white sm:mt-6 sm:text-lg">
             Point your camera at a card or slide through a stack with Batch Scan. No ads, no account wall. Track raw or graded copies with your own photos, check market prices and one-tap eBay sold or PriceCharting comps, and import your Collectr binder.
           </p>
         </div>
@@ -850,7 +840,7 @@
                 </a>
               </div>
               <p class="install-note">
-                Install Apple's TestFlight app, then open the invite link. App Store release is in review; if Apple's TestFlight check is still wrapping up, check back shortly or hop in <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Discord</a>.
+                Install Apple's TestFlight app, then open the invite link. App Store release is in review; if Apple's TestFlight check is still wrapping up, check back shortly or hop in <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-white underline decoration-white/30 underline-offset-2 transition hover:text-white">Discord</a>.
               </p>
             </div>
           </div>
@@ -877,13 +867,13 @@
         <details class="faq-item">
           <summary>Does Miror require an account or subscription?</summary>
           <p class="faq-body">
-            No. Miror is free on Android and iOS (iPhone and iPad) with unlimited scans, no ads, no account or sign-up wall, local collection storage, Collectr CSV import, and CSV or .mir ZIP backup export. Optional outbound marketplace links (PriceCharting, TCGplayer, Cardmarket, eBay) may include affiliate links. See our <a href="./privacy/" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Privacy Policy</a> for details.
+            No. Miror is free on Android and iOS (iPhone and iPad) with unlimited scans, no ads, no account or sign-up wall, local collection storage, Collectr CSV import, and CSV or .mir ZIP backup export. Optional outbound marketplace links (PriceCharting, TCGplayer, Cardmarket, eBay) may include affiliate links. See our <a href="./privacy/" class="text-white underline decoration-white/30 underline-offset-2 transition hover:text-white">Privacy Policy</a> for details.
           </p>
         </details>
         <details class="faq-item">
           <summary>What is Miror Link?</summary>
           <p class="faq-body">
-            Miror Link lets two nearby collectors connect directly across Android and iOS (Android to Android, iPhone to iPhone, or Android to iPhone) to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, and signed catalog updates can be relayed peer-to-peer with user approval. Read the source-available <a href="https://github.com/MilkSR/Miror/tree/main/docs/miror-link" target="_blank" rel="noopener noreferrer" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Miror Link documentation on GitHub</a>.
+            Miror Link lets two nearby collectors connect directly across Android and iOS (Android to Android, iPhone to iPhone, or Android to iPhone) to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, and signed catalog updates can be relayed peer-to-peer with user approval. Read the source-available <a href="https://github.com/MilkSR/Miror/tree/main/docs/miror-link" target="_blank" rel="noopener noreferrer" class="text-white underline decoration-white/30 underline-offset-2 transition hover:text-white">Miror Link documentation on GitHub</a>.
           </p>
         </details>
       </div>
@@ -1168,11 +1158,11 @@
           const email = btn.dataset.copyEmail || originalText;
           copyText(email).then(() => {
             btn.textContent = 'Copied email';
-            btn.classList.add('text-[#4ade80]');
+            btn.classList.add('text-white');
             clearTimeout(timer);
             timer = setTimeout(() => {
               btn.textContent = originalText;
-              btn.classList.remove('text-[#4ade80]');
+              btn.classList.remove('text-white');
             }, 1800);
           });
         });
