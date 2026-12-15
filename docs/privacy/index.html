@@ -41,9 +41,8 @@
       min-height: 100vh;
       font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       background:
-        radial-gradient(60% 42% at 15% 10%, rgba(92, 168, 198, 0.16) 0%, transparent 65%),
-        radial-gradient(55% 42% at 85% 18%, rgba(176, 134, 224, 0.15) 0%, transparent 65%),
-        radial-gradient(45% 32% at 62% 78%, rgba(226, 148, 192, 0.08) 0%, transparent 70%),
+        radial-gradient(60% 42% at 15% 10%, rgba(92, 168, 198, 0.055) 0%, transparent 65%),
+        radial-gradient(55% 42% at 85% 18%, rgba(148, 130, 196, 0.045) 0%, transparent 65%),
         #08090d;
       color: #f2f3f5;
       line-height: 1.6;
@@ -65,6 +64,10 @@
       border: 0;
       padding: 0;
       cursor: pointer;
+    }
+    a:focus-visible, button:focus-visible {
+      outline: 2px solid #b4f2ff;
+      outline-offset: 2px;
     }
     img, svg {
       display: block;
@@ -99,10 +102,10 @@
     .brand-icon {
       width: 2.5rem;
       height: 2.5rem;
-      border-radius: 0.75rem;
+      border-radius: 0.5rem;
       overflow: hidden;
-      border: 1px solid rgba(255, 255, 255, 0.15);
-      background: rgba(0, 0, 0, 0.5);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: #111318;
       flex-shrink: 0;
     }
     .brand-icon img {
@@ -145,30 +148,28 @@
         background-position: 77px 0;
       }
     }
-    .holo-pill {
+    .back-link {
       display: inline-flex;
       align-items: center;
       gap: 0.4rem;
-      border-radius: 9999px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      background: rgba(14, 15, 22, 0.68);
-      padding: 0.45rem 0.95rem;
+      border-radius: 0.5rem;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: #111318;
+      padding: 0.45rem 0.85rem;
       font-size: 0.75rem;
       font-weight: 500;
-      color: #ffffff;
+      color: #f2f3f5;
       transition: border-color 150ms ease, background-color 150ms ease;
     }
-    .holo-pill:hover {
-      border-color: rgba(180, 242, 255, 0.6);
-      background: rgba(255, 255, 255, 0.08);
+    .back-link:hover {
+      border-color: rgba(255, 255, 255, 0.24);
+      background: #171a22;
     }
     .policy-card {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.02) 100%);
-      border: 1px solid rgba(255, 255, 255, 0.11);
-      border-radius: 1.25rem;
+      background: #0e1015;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 0.625rem;
       padding: 1.5rem;
-      -webkit-backdrop-filter: blur(12px);
-      backdrop-filter: blur(12px);
     }
     @media (min-width: 640px) {
       .policy-card {
@@ -187,12 +188,6 @@
       h1 {
         font-size: 2.5rem;
       }
-    }
-    .holo-text {
-      background: linear-gradient(95deg, #b4f2ff 0%, #e2ccff 52%, #ffd0ec 100%);
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
     }
     .meta-line {
       margin: 0.65rem 0 0;
@@ -251,15 +246,16 @@
       align-items: center;
       margin-left: 0.4rem;
       padding: 0.15rem 0.5rem;
-      border-radius: 9999px;
-      border: 1px solid rgba(255, 255, 255, 0.18);
-      background: rgba(255, 255, 255, 0.06);
+      border-radius: 0.375rem;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: #161922;
       font-size: 0.75rem;
       color: #d4d4d4;
-      transition: border-color 150ms ease, color 150ms ease;
+      transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
     }
     .copy-chip:hover {
-      border-color: rgba(180, 242, 255, 0.55);
+      border-color: rgba(255, 255, 255, 0.28);
+      background: #1c202b;
       color: #ffffff;
     }
     .copy-chip.copied {
@@ -287,12 +283,12 @@
         </span>
         <span class="miror-wordmark">Miror</span>
       </a>
-      <a href="../" class="holo-pill">&larr; Back to Miror</a>
+      <a href="../" class="back-link">&larr; Back to Miror</a>
     </header>
 
     <main class="policy-card">
-      <h1>Privacy <span class="holo-text">Policy</span></h1>
-      <p class="meta-line">Miror: Trading Card Scanner (published by milkdog) &middot; Last updated December 13, 2026</p>
+      <h1>Privacy Policy</h1>
+      <p class="meta-line">Miror: Trading Card Scanner (published by milkdog) &middot; Last updated December 15, 2026</p>
 
       <section class="policy-section">
         <h2>1. Summary: We Do Not Use Your Data</h2>
@@ -324,10 +320,10 @@
       <section class="policy-section">
         <h2>4. Miror Link &amp; Nearby / Location Permissions</h2>
         <p>
-          Miror Link is an optional feature for browsing a nearby collector's shared binder in person. Miror requests nearby-connectivity permissions (Bluetooth, Local Network / Nearby Wi-Fi Devices, and on Android, Location permission) only while you open and use Miror Link, never at app launch or in the background.
+          Miror Link is an optional feature for browsing a nearby collector's shared binder in person across Android and iOS devices. Miror requests nearby-connectivity permissions (Bluetooth, Local Network / Nearby Wi-Fi Devices, and on Android 12 and earlier, Location permission) only while you open and use Miror Link, never at app launch or in the background.
         </p>
         <p>
-          On Android, operating-system Location permission is required by Google Play Services Nearby Connections solely to discover nearby phones over Bluetooth and local Wi-Fi and judge short-range signal proximity so Miror connects to the device next to you. Miror never reads, records, stores, or transmits your GPS coordinates or geographic location.
+          Location permission is only requested on Android 12 and earlier, where Google Play Services Nearby Connections requires it to discover nearby phones over Bluetooth and local Wi-Fi and judge short-range signal proximity so Miror connects to the device next to you. On Android 13 and newer, Miror uses <code>NEARBY_WIFI_DEVICES</code> and Bluetooth permissions declared with <code>neverForLocation</code> and never prompts for Location. Miror never reads, records, stores, or transmits your GPS coordinates or geographic location.
         </p>
         <p>
           Miror Link sessions are temporary, direct between the two devices, and read-only. Optional local card photos transfer directly on demand as cards are viewed and can be turned off at any time. If a newer signed Miror catalog package is offered over Link, the receiving user must approve the transfer and Miror verifies its cryptographic signature before installing. Collection data never passes through a milkdog server.
@@ -342,7 +338,7 @@
         <ul class="policy-list">
           <li><strong>Catalog &amp; runtime updates:</strong> Cryptographically signed card catalog and recognition packages are downloaded from official GitHub Releases (<code>github.com/MilkSR/Miror</code>). On supported Android devices, optional on-device hardware-acceleration modules may be delivered through Google Play Feature Delivery.</li>
           <li><strong>Reference card images &amp; market pricing:</strong> Public catalog reference artwork and live market pricing snapshots are fetched on demand from the public TCGdex API (<code>tcgdex.net</code>) when online. Standard HTTPS requests expose normal network transport metadata (such as IP address and the requested public card ID) to those hosts, without any account identifier or personal collection upload.</li>
-          <li><strong>External links you open:</strong> Tapping outbound links (such as TCGplayer, Cardmarket, eBay, PriceCharting, Google Play, GitHub, Discord, or Ko-fi) opens that site or app directly. Some outbound marketplace links include affiliate parameters that may earn a small commission at no extra cost to you. Once you leave Miror, that third party's privacy policy governs your visit.</li>
+          <li><strong>External links you open:</strong> Tapping outbound links (such as TCGplayer, Cardmarket, eBay, PriceCharting, Google Play, Apple TestFlight, the App Store, GitHub, Discord, or Ko-fi) opens that site or app directly. Some outbound marketplace links include affiliate parameters that may earn a small commission at no extra cost to you. Once you leave Miror, that third party's privacy policy governs your visit.</li>
         </ul>
       </section>
 

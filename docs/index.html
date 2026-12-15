@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Miror: Trading Card Scanner</title>
-  <meta name="description" content="Miror is a fast trading card scanner and collection tracker for Western-language Pokémon cards (no Asian sets yet; Magic: The Gathering planned next). Free unlimited scans with no ads or account, Collectr CSV import, raw and graded tracking with your own photos, market prices with one-tap eBay sold and PriceCharting comps, and offline scanning when signal drops." />
+  <meta name="description" content="Miror is a fast trading card scanner and collection tracker for Android and iOS (iPhone and iPad), supporting Western-language Pokémon cards (no Asian sets yet; Magic: The Gathering planned next). Free unlimited scans with no ads or account, Collectr CSV import, .mir ZIP/CSV backups, raw and graded tracking, market prices with one-tap eBay sold and PriceCharting comps, and offline scanning when signal drops." />
   <meta name="keywords" content="Pokemon card scanner, trading card scanner, free TCG card scanner, Collectr CSV import, offline Pokemon card scanner, Miror TCG, Miror Link" />
   <meta name="robots" content="index, follow" />
   <meta name="application-name" content="Miror" />
@@ -48,31 +48,36 @@
     "@type": "SoftwareApplication",
     "name": "Miror: Trading Card Scanner",
     "alternateName": ["Miror", "Miror TCG Scanner"],
+    "softwareVersion": "0.16.3",
     "url": "https://miror.dog/",
     "image": "https://miror.dog/icon-512.png",
-    "installUrl": "https://play.google.com/store/apps/details?id=miror.tcg",
+    "installUrl": [
+      "https://play.google.com/store/apps/details?id=miror.tcg",
+      "https://testflight.apple.com/join/bGuqb5rJ"
+    ],
     "downloadUrl": "https://play.google.com/store/apps/details?id=miror.tcg",
     "sameAs": [
       "https://github.com/MilkSR/Miror",
       "https://discord.com/invite/qJRqXfSZ3n",
-      "https://play.google.com/store/apps/details?id=miror.tcg"
+      "https://play.google.com/store/apps/details?id=miror.tcg",
+      "https://testflight.apple.com/join/bGuqb5rJ"
     ],
     "applicationCategory": "UtilitiesApplication",
-    "operatingSystem": "Android (Google Play Beta), iOS (in development)",
+    "operatingSystem": "Android, iOS (iPhone and iPad)",
     "offers": {
       "@type": "Offer",
       "price": "0",
       "priceCurrency": "USD"
     },
-    "description": "A trading card scanner and collection organizer supporting nearly all Western-language Pokémon cards (English, French, Spanish, German, Italian, and Brazilian Portuguese; no Asian-language sets yet, with Magic: The Gathering planned next). On-device recognition gives instant, free unlimited scans with no ads and no account required (and keeps scanning when card-show signal drops), while connecting online loads catalog reference card art, on-demand market price refreshes, and one-tap eBay sold, PriceCharting, TCGplayer, and Cardmarket comps.",
+    "description": "A trading card scanner and collection organizer for Android and iOS (iPhone and iPad) supporting nearly all Western-language Pokémon cards (English, French, Spanish, German, Italian, and Brazilian Portuguese; no Asian-language sets yet, with Magic: The Gathering planned next). On-device recognition gives instant, free unlimited scans with no ads and no account required (and keeps scanning when card-show signal drops), while connecting online loads catalog reference card art, on-demand market price refreshes, and one-tap eBay sold, PriceCharting, TCGplayer, and Cardmarket comps.",
     "featureList": [
       "Supports nearly all Western-language Pokémon cards (English, French, Spanish, German, Italian, and Brazilian Portuguese; no Asian sets yet, Magic: The Gathering planned next)",
-      "On-device card recognition for single cards, hands-free Batch Scan stacks, and multi-card capture",
+      "On-device card recognition for single cards, hands-free Batch Scan stacks, and multi-card capture on Android and iOS",
       "Free unlimited scans with no ads and no account required",
       "Raw and graded copy tracking with your own card photos, plus catalog reference art fetched when online",
       "On-demand market price refreshes when online (with bundled snapshots offline) and one-tap eBay sold, PriceCharting, TCGplayer, and Cardmarket comps",
-      "Collectr CSV import, plus CSV and ZIP backup export",
-      "Miror Link phone-to-phone read-only collection sharing without accounts or servers"
+      "Collectr CSV import, plus CSV and .mir ZIP backup export",
+      "Cross-platform Android and iOS Miror Link phone-to-phone read-only collection sharing without accounts or servers"
     ],
     "author": {
       "@type": "Organization",
@@ -93,7 +98,7 @@
         "name": "What works offline, and what needs an internet connection?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Miror is best used with an internet connection so it can load clean catalog reference card art, refresh current market prices on demand, and open live comps on PriceCharting, TCGplayer, Cardmarket, or eBay sold listings. Because card recognition and your collection live on your phone, scanning, saving your own card photos, tracking raw or graded copies, Collectr CSV imports, CSV/ZIP backups, Miror Link phone-to-phone sharing, and bundled ballpark price snapshots from the last update all keep working when venue signal drops."
+          "text": "Miror is best used with an internet connection so it can load clean catalog reference card art, refresh current market prices on demand, and open live comps on PriceCharting, TCGplayer, Cardmarket, or eBay sold listings. Because card recognition and your collection live on your phone, scanning, saving your own card photos, tracking raw or graded copies, Collectr CSV imports, CSV and .mir ZIP backups, cross-platform Miror Link sharing, and bundled ballpark price snapshots from the last update all keep working when venue signal drops."
         }
       },
       {
@@ -111,7 +116,7 @@
         "name": "Does Miror require an account or subscription?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No. Miror is free to use with unlimited scans, no ads, no account or sign-up wall, local collection storage, Collectr CSV import, and CSV or ZIP export. Optional outbound marketplace links (PriceCharting, TCGplayer, Cardmarket, eBay) may include affiliate links."
+          "text": "No. Miror is free on Android and iOS (iPhone and iPad) with unlimited scans, no ads, no account or sign-up wall, local collection storage, Collectr CSV import, and CSV or .mir ZIP backup export. Optional outbound marketplace links (PriceCharting, TCGplayer, Cardmarket, eBay) may include affiliate links."
         }
       },
       {
@@ -120,7 +125,7 @@
         "name": "What is Miror Link?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Miror Link lets two nearby collectors connect directly to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary and local card photos load on demand."
+          "text": "Miror Link lets two nearby collectors connect directly across Android and iOS (Android to Android, iPhone to iPhone, or Android to iPhone) to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, and signed catalog updates can be relayed peer-to-peer with user approval."
         }
       }
     ]
@@ -175,6 +180,10 @@
       background-image: none;
       cursor: pointer;
     }
+    a:focus-visible, button:focus-visible, summary:focus-visible {
+      outline: 2px solid #b4f2ff;
+      outline-offset: 2px;
+    }
     img, svg, canvas {
       display: block;
       vertical-align: middle;
@@ -184,27 +193,23 @@
       height: auto;
     }
 
-    /* Brand surfaces & holo treatments */
+    /* Brand surfaces */
     .miror-backdrop {
       background:
-        radial-gradient(60% 42% at 15% 10%, rgba(92, 168, 198, 0.16) 0%, transparent 65%),
-        radial-gradient(55% 42% at 85% 18%, rgba(176, 134, 224, 0.15) 0%, transparent 65%),
-        radial-gradient(45% 32% at 62% 78%, rgba(226, 148, 192, 0.08) 0%, transparent 70%),
+        radial-gradient(60% 42% at 15% 10%, rgba(92, 168, 198, 0.055) 0%, transparent 65%),
+        radial-gradient(55% 42% at 85% 18%, rgba(148, 130, 196, 0.045) 0%, transparent 65%),
         #08090d;
     }
     .holo-frame {
       padding: 2px;
-      border-radius: 1.75rem;
-      background: linear-gradient(135deg, rgba(168, 240, 255, 0.9), rgba(218, 184, 255, 0.85), rgba(255, 186, 230, 0.8), rgba(167, 243, 208, 0.88));
+      border-radius: 1.25rem;
+      background: linear-gradient(135deg, rgba(168, 240, 255, 0.72), rgba(215, 190, 255, 0.68), rgba(156, 255, 224, 0.72));
       box-shadow:
-        0 0 40px -8px rgba(168, 240, 255, 0.30),
-        0 0 64px -14px rgba(218, 184, 255, 0.24);
+        0 0 18px -6px rgba(168, 240, 255, 0.14),
+        0 0 28px -10px rgba(215, 190, 255, 0.11);
     }
-    .holo-text {
-      background: linear-gradient(95deg, #b4f2ff 0%, #e2ccff 52%, #ffd0ec 100%);
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
+    .stage-inner-radius {
+      border-radius: calc(1.25rem - 2px);
     }
     .miror-wordmark {
       font-size: 1.625rem;
@@ -235,18 +240,6 @@
         animation: none;
         background-position: 77px 0;
       }
-    }
-    .holo-pill {
-      border: 1px solid rgba(255, 255, 255, 0.24);
-      background: rgba(14, 15, 22, 0.68);
-      -webkit-backdrop-filter: blur(12px);
-      backdrop-filter: blur(12px);
-    }
-    .miror-panel {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.02) 100%);
-      border: 1px solid rgba(255, 255, 255, 0.11);
-      -webkit-backdrop-filter: blur(12px);
-      backdrop-filter: blur(12px);
     }
     #mirorDots {
       height: 100vh;
@@ -289,14 +282,27 @@
       background-color: #000000;
       pointer-events: none;
     }
+    .stage-tab-bar {
+      position: relative;
+      margin-top: 1rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      border-radius: 0.5rem;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background-color: #111318;
+      padding: 0.25rem;
+      font-size: 0.75rem;
+      line-height: 1rem;
+    }
     .stage-tab-pill {
       position: absolute;
       top: 0.25rem;
       bottom: 0.25rem;
       left: 0;
       width: 0;
-      border-radius: 9999px;
-      background-color: #ffffff;
+      border-radius: 0.375rem;
+      background-color: #f5f5f7;
       transform: translate3d(0, 0, 0);
       transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 200ms cubic-bezier(0.22, 1, 0.36, 1);
       will-change: transform, width;
@@ -309,10 +315,10 @@
     .stage-tab {
       position: relative;
       z-index: 1;
-      border-radius: 9999px;
+      border-radius: 0.375rem;
       padding: 0.375rem 0.5rem;
       font-weight: 500;
-      color: #d4d4d4;
+      color: #b5b8c2;
       transition: color 150ms ease;
       -webkit-tap-highlight-color: transparent;
       user-select: none;
@@ -399,38 +405,125 @@
         align-self: center;
       }
     }
-    .spec-grid {
-      display: grid;
-      gap: 0.55rem 1.25rem;
+    .capability-line {
       font-size: 0.875rem;
-      line-height: 1.35rem;
+      line-height: 1.65;
       color: #a3a3a3;
+      max-width: 34rem;
+    }
+    .capability-sep {
+      color: #525252;
+      padding: 0 0.35rem;
+    }
+    .install-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.875rem;
+      margin-top: 1.5rem;
     }
     @media (min-width: 640px) {
-      .spec-grid {
-        grid-template-columns: repeat(2, minmax(0, max-content));
+      .install-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
       }
     }
-    .spec-item {
+    .install-card {
       display: flex;
-      align-items: center;
+      flex-direction: column;
+      border-radius: 0.625rem;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background-color: #111318;
+      padding: 1rem;
+    }
+    .install-card-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
       gap: 0.5rem;
     }
-    .spec-dot {
-      width: 0.35rem;
-      height: 0.35rem;
-      border-radius: 9999px;
-      background-color: #b4f2ff;
-      flex-shrink: 0;
-      opacity: 0.85;
+    .install-card-title {
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: #f5f5f7;
     }
-    .status-dot {
-      width: 0.425rem;
-      height: 0.425rem;
-      border-radius: 9999px;
-      background-color: #4ade80;
-      box-shadow: 0 0 8px rgba(74, 222, 128, 0.65);
-      flex-shrink: 0;
+    .install-card-sub {
+      font-size: 0.75rem;
+      color: #8b909c;
+    }
+    .install-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }
+    .btn-step-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      border-radius: 0.5rem;
+      background-color: #f5f5f7;
+      padding: 0.55rem 0.875rem;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: #08090d;
+      transition: background-color 150ms ease;
+    }
+    .btn-step-primary:hover {
+      background-color: #e2e4e9;
+    }
+    .btn-step-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      border-radius: 0.5rem;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background-color: #161922;
+      padding: 0.55rem 0.875rem;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: #f2f3f5;
+      transition: border-color 150ms ease, background-color 150ms ease;
+    }
+    .btn-step-secondary:hover {
+      border-color: rgba(255, 255, 255, 0.28);
+      background-color: #1d212d;
+    }
+    .install-note {
+      margin-top: 0.75rem;
+      font-size: 0.75rem;
+      line-height: 1.5;
+      color: #9ca1ad;
+    }
+    .icon-btn {
+      display: flex;
+      height: 2.25rem;
+      width: 2.25rem;
+      align-items: center;
+      justify-content: center;
+      border-radius: 0.5rem;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background-color: #111318;
+      color: #f5f5f7;
+      transition: border-color 150ms ease, background-color 150ms ease;
+    }
+    .icon-btn:hover {
+      border-color: rgba(255, 255, 255, 0.32);
+      background-color: #1c202b;
+    }
+    .icon-btn-primary {
+      display: flex;
+      height: 2.25rem;
+      width: 2.25rem;
+      align-items: center;
+      justify-content: center;
+      border-radius: 0.5rem;
+      background-color: #f5f5f7;
+      color: #08090d;
+      transition: background-color 150ms ease;
+    }
+    .icon-btn-primary:hover {
+      background-color: #e2e4e9;
     }
 
     /* Layout & positioning */
@@ -508,10 +601,7 @@
     .gap-y-2 { row-gap: 0.5rem; }
     .space-y-3 > :not([hidden]) ~ :not([hidden]) { margin-top: 0.75rem; }
     .overflow-hidden { overflow: hidden; }
-    .rounded-2xl { border-radius: 1rem; }
-    .rounded-\[calc\(1\.75rem-2px\)\] { border-radius: calc(1.75rem - 2px); }
-    .rounded-full { border-radius: 9999px; }
-    .rounded-xl { border-radius: 0.75rem; }
+    .rounded-lg { border-radius: 0.5rem; }
     .border { border-width: 1px; }
     .border-b { border-bottom-width: 1px; }
     .border-t { border-top-width: 1px; }
@@ -520,16 +610,9 @@
     .border-white\/20 { border-color: rgba(255, 255, 255, 0.2); }
 
     /* Backgrounds & typography */
-    .bg-\[\#101218\] { background-color: #101218; }
+    .bg-\[\#111318\] { background-color: #111318; }
     .bg-black { background-color: #000000; }
-    .bg-black\/50 { background-color: rgba(0, 0, 0, 0.5); }
-    .bg-black\/60 { background-color: rgba(0, 0, 0, 0.6); }
-    .bg-black\/70 { background-color: rgba(0, 0, 0, 0.7); }
-    .bg-black\/85 { background-color: rgba(0, 0, 0, 0.85); }
-    .bg-black\/90 { background-color: rgba(0, 0, 0, 0.9); }
-    .bg-white { background-color: #ffffff; }
-    .bg-white\/10 { background-color: rgba(255, 255, 255, 0.1); }
-    .bg-white\/\[0\.05\] { background-color: rgba(255, 255, 255, 0.05); }
+    .bg-black\/90 { background-color: rgba(0, 0, 0, 0.92); }
     .object-cover { object-fit: cover; }
     .p-1 { padding: 0.25rem; }
     .p-4 { padding: 1rem; }
@@ -578,15 +661,8 @@
     .decoration-white\/30 { text-decoration-color: rgba(255, 255, 255, 0.3); }
     .underline-offset-2 { text-underline-offset: 2px; }
     .antialiased { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
-    .shadow-2xl { box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25); }
-    .shadow-lg { box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1); }
-    .shadow-md { box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1); }
-    .shadow-black\/50 { box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.5), 0 2px 4px -2px rgba(0, 0, 0, 0.5); }
-    .shadow-white\/10 { box-shadow: 0 10px 15px -3px rgba(255, 255, 255, 0.1), 0 4px 6px -4px rgba(255, 255, 255, 0.1); }
-    .backdrop-blur-md { -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
-    .backdrop-blur-sm { -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
     .transition {
-      transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;
+      transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, opacity, transform;
       transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
       transition-duration: 150ms;
     }
@@ -595,13 +671,7 @@
     .selection\:bg-\[\#b4f2ff\]\/25::selection { background-color: rgba(180, 242, 255, 0.25); }
     .selection\:text-white *::selection,
     .selection\:text-white::selection { color: #ffffff; }
-    .hover\:border-\[\#b4f2ff\]\/60:hover { border-color: rgba(180, 242, 255, 0.6); }
-    .hover\:bg-neutral-200:hover { background-color: #e5e5e5; }
-    .hover\:bg-white\/10:hover { background-color: rgba(255, 255, 255, 0.1); }
-    .hover\:bg-white\/20:hover { background-color: rgba(255, 255, 255, 0.2); }
-    .hover\:text-\[\#b4f2ff\]:hover { color: #b4f2ff; }
     .hover\:text-white:hover { color: #ffffff; }
-    .focus\:outline-none:focus { outline: 2px solid transparent; outline-offset: 2px; }
     .group:hover .group-hover\:scale-\[1\.01\] { transform: scale(1.01); }
 
     @media (min-width: 640px) {
@@ -642,8 +712,8 @@
   <div class="relative z-10 mx-auto flex min-h-screen max-w-5xl flex-col px-5 sm:px-8">
 
     <header class="flex flex-wrap items-center justify-between gap-4 py-6 text-sm">
-      <a href="./" class="flex items-center gap-3.5 text-left focus:outline-none">
-        <span class="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/15 bg-black/50 shadow-md shadow-black/50 sm:h-12 sm:w-12">
+      <a href="./" class="flex items-center gap-3.5 text-left">
+        <span class="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/15 bg-[#111318] sm:h-12 sm:w-12">
           <img
             id="brandIconImg"
             src="./icon-192.png"
@@ -677,11 +747,11 @@
         <div id="heroIntro" class="hero-intro">
           <h1 class="text-4xl font-bold tracking-tight text-white sm:text-6xl sm:leading-[1.06]">
             Scan cards instantly.<br />
-            <span class="holo-text">Free. No scan limits.</span>
+            <span class="text-neutral-300">Free. No scan limits.</span>
           </h1>
 
           <p class="mt-4 max-w-lg text-base leading-relaxed text-neutral-300 sm:mt-6 sm:text-lg">
-            Point your camera at a card or work hands-free through a stack, with no ads or account wall. Track raw or graded copies with your own photos, check market prices and one-tap eBay sold or PriceCharting comps, and import your Collectr binder.
+            Point your camera at a card or slide through a stack with Batch Scan. No ads, no account wall. Track raw or graded copies with your own photos, check market prices and one-tap eBay sold or PriceCharting comps, and import your Collectr binder.
           </p>
         </div>
 
@@ -690,7 +760,7 @@
             <button
               id="stageZoomBtn"
               type="button"
-              class="stage-viewport group relative block w-full overflow-hidden rounded-[calc(1.75rem-2px)] bg-black focus:outline-none"
+              class="stage-viewport stage-inner-radius group relative block w-full overflow-hidden bg-black"
               aria-label="Inspect full-size screenshot"
             >
               <span class="shot-slide is-visible group-hover:scale-[1.01]" data-aspect="0.4944" data-video="./scan-demo.mp4">
@@ -707,13 +777,13 @@
             </button>
           </div>
 
-          <div id="stageTabBar" class="relative mt-4 inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/60 p-1 text-xs backdrop-blur-md" role="tablist" aria-label="App screens">
+          <div id="stageTabBar" class="stage-tab-bar" role="tablist" aria-label="App screens">
             <span id="stageTabPill" aria-hidden="true" class="stage-tab-pill no-anim"></span>
-            <button type="button" role="tab" aria-selected="true" data-idx="0" class="stage-tab is-active">Scan</button>
-            <button type="button" role="tab" aria-selected="false" data-idx="1" class="stage-tab">Batch</button>
-            <button type="button" role="tab" aria-selected="false" data-idx="2" class="stage-tab">Pricing</button>
-            <button type="button" role="tab" aria-selected="false" data-idx="3" class="stage-tab">Collection</button>
-            <button type="button" role="tab" aria-selected="false" data-idx="4" class="stage-tab">Search</button>
+            <button type="button" role="tab" aria-selected="true" tabindex="0" data-idx="0" class="stage-tab is-active">Scan</button>
+            <button type="button" role="tab" aria-selected="false" tabindex="-1" data-idx="1" class="stage-tab">Batch</button>
+            <button type="button" role="tab" aria-selected="false" tabindex="-1" data-idx="2" class="stage-tab">Pricing</button>
+            <button type="button" role="tab" aria-selected="false" tabindex="-1" data-idx="3" class="stage-tab">Collection</button>
+            <button type="button" role="tab" aria-selected="false" tabindex="-1" data-idx="4" class="stage-tab">Search</button>
           </div>
 
           <p id="stageCaption" class="mt-3 min-h-[2.5rem] max-w-[300px] text-center text-xs leading-relaxed text-neutral-400 sm:max-w-[320px]">
@@ -722,40 +792,68 @@
         </div>
 
         <div id="heroAction" class="hero-action">
-          <div class="spec-grid">
-            <span class="spec-item"><span class="spec-dot" aria-hidden="true"></span><span><strong class="font-medium text-white">Collectr CSV import</strong> &amp; CSV/ZIP backup</span></span>
-            <span class="spec-item"><span class="spec-dot" aria-hidden="true"></span><span><strong class="font-medium text-white">No account</strong> &middot; works when signal drops</span></span>
-            <span class="spec-item"><span class="spec-dot" aria-hidden="true"></span><span><strong class="font-medium text-white">Miror Link</strong> phone-to-phone binder share</span></span>
-            <span class="spec-item"><span class="spec-dot" aria-hidden="true"></span><span><strong class="font-medium text-white">Western Pokémon</strong> (no Asian sets yet)</span></span>
-          </div>
-
-          <p class="mt-7 flex items-center gap-2 text-xs font-medium text-neutral-300">
-            <span class="status-dot" aria-hidden="true"></span>
-            <span>Free on Android (closed beta) <span class="text-neutral-500">&middot;</span> iOS in development</span>
+          <p class="capability-line">
+            Western-language Pokémon cards (no Asian sets yet; MTG planned next)<span class="capability-sep" aria-hidden="true">&middot;</span>Offline on-device scanning when signal drops<span class="capability-sep" aria-hidden="true">&middot;</span>Collectr CSV import &amp; .mir ZIP/CSV backups<span class="capability-sep" aria-hidden="true">&middot;</span>Cross-platform Android &amp; iOS Miror Link
           </p>
 
-          <div class="mt-2.5 flex flex-wrap items-center gap-3">
-            <a
-              href="https://groups.google.com/g/mirortcg"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#08090d] shadow-lg shadow-white/10 transition hover:bg-neutral-200"
-            >
-              1. Join Tester Group
-            </a>
-            <a
-              href="https://play.google.com/store/apps/details?id=miror.tcg"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="holo-pill inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium text-white transition hover:border-[#b4f2ff]/60 hover:bg-white/10"
-            >
-              2. Install on Google Play
-            </a>
-          </div>
+          <div class="install-grid">
+            <div class="install-card">
+              <div class="install-card-head">
+                <h2 class="install-card-title">Android</h2>
+                <span class="install-card-sub">Google Play Beta</span>
+              </div>
+              <div class="install-actions">
+                <a
+                  href="https://groups.google.com/g/mirortcg"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-step-secondary"
+                >
+                  1. Join Tester Group
+                </a>
+                <a
+                  href="https://play.google.com/store/apps/details?id=miror.tcg"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-step-primary"
+                >
+                  2. Install on Google Play
+                </a>
+              </div>
+              <p class="install-note">
+                Join the Google Group once with your Play Store account so Google Play unlocks the beta download.
+              </p>
+            </div>
 
-          <p class="mt-3.5 max-w-md text-xs leading-relaxed text-neutral-400">
-            Google Play requires joining the <span class="text-neutral-200">tester group</span> once with your Play Store account to unlock the beta install link. For iOS release news or feedback, <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">follow updates in Discord</a>.
-          </p>
+            <div class="install-card">
+              <div class="install-card-head">
+                <h2 class="install-card-title">iOS</h2>
+                <span class="install-card-sub">iPhone &amp; iPad &middot; TestFlight Beta</span>
+              </div>
+              <div class="install-actions">
+                <a
+                  href="https://apps.apple.com/app/testflight/id899247664"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-step-secondary"
+                >
+                  1. Get TestFlight
+                </a>
+                <!-- Swap TestFlight CTA to direct App Store link once approved: https://apps.apple.com/app/id6847431306 -->
+                <a
+                  href="https://testflight.apple.com/join/bGuqb5rJ"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-step-primary"
+                >
+                  2. Join Miror Beta
+                </a>
+              </div>
+              <p class="install-note">
+                Install Apple's TestFlight app, then open the invite link. App Store release is in review; if Apple's TestFlight check is still wrapping up, check back shortly or hop in <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Discord</a>.
+              </p>
+            </div>
+          </div>
         </div>
 
       </div>
@@ -767,7 +865,7 @@
         <details class="faq-item">
           <summary>What works offline, and what needs an internet connection?</summary>
           <p class="faq-body">
-            Miror is best used with an internet connection so it can load clean catalog reference card art, refresh current market prices on demand, and open live comps on PriceCharting, TCGplayer, Cardmarket, or eBay sold listings. Because card recognition and your collection live on your phone, scanning, saving your own card photos, tracking raw or graded copies, Collectr CSV imports, CSV/ZIP backups, Miror Link phone-to-phone sharing, and bundled ballpark price snapshots from the last update all keep working when venue signal drops.
+            Miror is best used with an internet connection so it can load clean catalog reference card art, refresh current market prices on demand, and open live comps on PriceCharting, TCGplayer, Cardmarket, or eBay sold listings. Because card recognition and your collection live on your phone, scanning, saving your own card photos, tracking raw or graded copies, Collectr CSV imports, CSV and .mir ZIP backups, cross-platform Miror Link sharing, and bundled ballpark price snapshots from the last update all keep working when venue signal drops.
           </p>
         </details>
         <details class="faq-item">
@@ -779,13 +877,13 @@
         <details class="faq-item">
           <summary>Does Miror require an account or subscription?</summary>
           <p class="faq-body">
-            No. Miror is free to use with unlimited scans, no ads, no account or sign-up wall, local collection storage, Collectr CSV import, and CSV or ZIP export. Optional outbound marketplace links (PriceCharting, TCGplayer, Cardmarket, eBay) may include affiliate links. See our <a href="./privacy/" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Privacy Policy</a> for details.
+            No. Miror is free on Android and iOS (iPhone and iPad) with unlimited scans, no ads, no account or sign-up wall, local collection storage, Collectr CSV import, and CSV or .mir ZIP backup export. Optional outbound marketplace links (PriceCharting, TCGplayer, Cardmarket, eBay) may include affiliate links. See our <a href="./privacy/" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Privacy Policy</a> for details.
           </p>
         </details>
         <details class="faq-item">
           <summary>What is Miror Link?</summary>
           <p class="faq-body">
-            Miror Link lets two nearby collectors connect directly to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary and local card photos load on demand. Read the source-available <a href="https://github.com/MilkSR/Miror/tree/main/docs/miror-link" target="_blank" rel="noopener noreferrer" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Miror Link documentation on GitHub</a>.
+            Miror Link lets two nearby collectors connect directly across Android and iOS (Android to Android, iPhone to iPhone, or Android to iPhone) to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, and signed catalog updates can be relayed peer-to-peer with user approval. Read the source-available <a href="https://github.com/MilkSR/Miror/tree/main/docs/miror-link" target="_blank" rel="noopener noreferrer" class="text-neutral-200 underline decoration-white/25 underline-offset-2 transition hover:text-white">Miror Link documentation on GitHub</a>.
           </p>
         </details>
       </div>
@@ -810,18 +908,18 @@
 
 
   <!-- Lightbox -->
-  <div id="lightbox" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/90 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-label="Screenshot preview">
-    <button id="closeLightboxBtn" type="button" class="absolute right-5 top-5 flex h-9 w-9 items-center justify-center rounded-full bg-white text-[#08090d] transition hover:bg-neutral-200" aria-label="Close">
+  <div id="lightbox" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/90 p-4" role="dialog" aria-modal="true" aria-label="Screenshot preview">
+    <button id="closeLightboxBtn" type="button" class="icon-btn-primary absolute right-5 top-5" aria-label="Close">
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
-    <button id="prevShotBtn" type="button" class="absolute left-4 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-black/70 text-white transition hover:border-[#b4f2ff]/60" aria-label="Previous screenshot">
+    <button id="prevShotBtn" type="button" class="icon-btn absolute left-4 top-1/2 -translate-y-1/2" aria-label="Previous screenshot">
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
     </button>
     <div class="holo-frame">
-      <img id="lightboxImg" src="" alt="" class="block max-h-[85vh] w-auto max-w-[88vw] rounded-[calc(1.75rem-2px)] bg-black" />
-      <video id="lightboxVideo" src="./scan-demo.mp4" loop muted playsinline preload="none" aria-label="Miror live card scanning demo" class="hidden max-h-[85vh] w-auto max-w-[88vw] rounded-[calc(1.75rem-2px)] bg-black"></video>
+      <img id="lightboxImg" src="" alt="" class="stage-inner-radius block max-h-[85vh] w-auto max-w-[88vw] bg-black" />
+      <video id="lightboxVideo" src="./scan-demo.mp4" loop muted playsinline preload="none" aria-label="Miror live card scanning demo" class="stage-inner-radius hidden max-h-[85vh] w-auto max-w-[88vw] bg-black"></video>
     </div>
-    <button id="nextShotBtn" type="button" class="absolute right-4 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-black/70 text-white transition hover:border-[#b4f2ff]/60" aria-label="Next screenshot">
+    <button id="nextShotBtn" type="button" class="icon-btn absolute right-4 top-1/2 -translate-y-1/2" aria-label="Next screenshot">
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
     </button>
   </div>
@@ -849,6 +947,7 @@
       const stageBoxEl = document.getElementById('phoneStageBox');
       const stageZoomBtn = document.getElementById('stageZoomBtn');
       const stageCaption = document.getElementById('stageCaption');
+      const stageTabBar = document.getElementById('stageTabBar');
       const stageTabPill = document.getElementById('stageTabPill');
       const stageTabs = Array.from(document.querySelectorAll('.stage-tab'));
       const lightbox = document.getElementById('lightbox');
@@ -964,6 +1063,7 @@
           const active = i === currentIdx;
           tab.classList.toggle('is-active', active);
           tab.setAttribute('aria-selected', active ? 'true' : 'false');
+          tab.setAttribute('tabindex', active ? '0' : '-1');
         });
         positionPill(currentIdx, false);
       }
@@ -971,6 +1071,32 @@
       stageTabs.forEach((tab) => {
         tab.addEventListener('click', () => setActiveShot(Number(tab.dataset.idx)));
       });
+
+      if (stageTabBar) {
+        stageTabBar.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            e.stopPropagation();
+            setActiveShot(currentIdx + 1);
+            if (stageTabs[currentIdx]) stageTabs[currentIdx].focus();
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            e.stopPropagation();
+            setActiveShot(currentIdx - 1);
+            if (stageTabs[currentIdx]) stageTabs[currentIdx].focus();
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            e.stopPropagation();
+            setActiveShot(0);
+            if (stageTabs[0]) stageTabs[0].focus();
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            e.stopPropagation();
+            setActiveShot(stageTabs.length - 1);
+            if (stageTabs[stageTabs.length - 1]) stageTabs[stageTabs.length - 1].focus();
+          }
+        });
+      }
 
       syncStageSize(currentIdx);
       measureTabs();
@@ -986,12 +1112,15 @@
         syncLightboxMedia();
         lightbox.classList.remove('hidden');
         lightbox.classList.add('flex');
+        if (closeLightboxBtn) closeLightboxBtn.focus();
       }
 
       function closeLightbox() {
+        const wasOpen = !lightbox.classList.contains('hidden');
         if (lightboxVideo) lightboxVideo.pause();
         lightbox.classList.add('hidden');
         lightbox.classList.remove('flex');
+        if (wasOpen && stageZoomBtn) stageZoomBtn.focus();
       }
 
       stageZoomBtn.addEventListener('click', openLightbox);

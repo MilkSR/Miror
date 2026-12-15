@@ -1,6 +1,6 @@
 # Miror: Trading Card Scanner
 
-> Miror (Miror: Trading Card Scanner, built by milkdog) is a fast trading card scanner and collection organizer for mobile devices. On-device card recognition gives instant, free unlimited scans with no ads and no account required (and keeps working when card-show signal drops), while connecting online loads clean catalog reference card art, on-demand market price refreshes, and one-tap eBay sold, PriceCharting, TCGplayer, and Cardmarket comps.
+> Miror (Miror: Trading Card Scanner, built by milkdog) is a fast trading card scanner and collection organizer for Android and iOS (iPhone and iPad). On-device card recognition gives instant, free unlimited scans with no ads and no account required (and keeps working when card-show signal drops), while connecting online loads clean catalog reference card art, on-demand market price refreshes, and one-tap eBay sold, PriceCharting, TCGplayer, and Cardmarket comps.
 
 ## Supported Cards and Languages
 
@@ -10,20 +10,20 @@
 
 ## Online vs. Offline Behavior
 
-- Best used online: clean catalog reference card images (fetched on demand rather than bundled into a multi-gigabyte download), on-demand market price refreshes, signed content package updates, and one-tap comps on PriceCharting, TCGplayer, Cardmarket, and eBay sold listings (some outbound marketplace links may be affiliate links).
-- Keeps working offline when signal drops: camera card detection and identification, saving your own captured card photos, tracking raw or graded copies, browsing/editing/searching your local collection, rough bundled price snapshots from the latest update, Collectr CSV import, CSV and ZIP backup exports, and Miror Link phone-to-phone sharing.
+- Best used online: clean catalog reference card images (fetched on demand rather than bundled into a multi-gigabyte download), on-demand market price refreshes, signed OTA catalog updates, and one-tap comps on PriceCharting, TCGplayer, Cardmarket, and eBay sold listings (some outbound marketplace links may be affiliate links).
+- Keeps working offline when signal drops: camera card detection and identification, saving your own captured card photos, tracking raw or graded copies, browsing/editing/searching your local collection, rough bundled price snapshots from the latest update, Collectr CSV import, CSV and .mir ZIP backup exports, and cross-platform Miror Link phone-to-phone sharing.
 
 ## Core Capabilities
 
 - Scanning modes: single-card live camera lock-on, hands-free Batch Scan for stacks, and multi-card capture.
 - Card logging & pricing: record printing, raw condition, or graded slab scores, refresh market prices when online (with bundled fallback estimates offline), compare your saved photo against API-fetched reference card art, and jump straight to PriceCharting, TCGplayer, Cardmarket, or eBay sold listings.
-- Local collection organizer: browse by set using your own saved card photos (or toggle reference card art when connected), search locally by name, set, or card number, import existing Western-language Pokemon collections from a Collectr CSV, and export anytime to CSV or ZIP backups.
-- Miror Link: direct nearby peer-to-peer read-only collection browsing between two collectors without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, and the production Miror Link implementation is source-available on GitHub.
+- Local collection organizer: browse by set using your own saved card photos (or toggle reference card art when connected), search locally by name, set, or card number, import existing Western-language Pokemon collections from a Collectr CSV, and export anytime to CSV or .mir ZIP backups.
+- Miror Link (cross-platform Android & iOS): direct nearby peer-to-peer read-only collection browsing between two collectors (Android to Android, iPhone to iPhone, or Android to iPhone) without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, signed catalog updates can be relayed peer-to-peer with user approval, and the production Miror Link implementation is source-available on GitHub.
 
-## Platform Availability
+## Platform Availability (v0.16.3 Android & iOS Parity)
 
-- Android: Closed beta available now. Testers first join the Google Group (https://groups.google.com/g/mirortcg) with their Play Store account, then install from Google Play (https://play.google.com/store/apps/details?id=miror.tcg).
-- iOS: In development. Updates and TestFlight announcements are shared in the Miror Discord.
+- Android (Google Play Beta): Available now. Testers first join the Google Group (https://groups.google.com/g/mirortcg) with their Play Store account, then install from Google Play (https://play.google.com/store/apps/details?id=miror.tcg).
+- iOS (iPhone & iPad, TestFlight Beta): Available now with full feature parity, including cross-platform Miror Link and signed OTA / peer-relayed catalog updates. Install Apple's TestFlight app (https://apps.apple.com/app/testflight/id899247664), then join the Miror beta (https://testflight.apple.com/join/bGuqb5rJ). Public App Store release is in review (https://apps.apple.com/app/id6847431306).
 
 ## Official Links
 
@@ -31,6 +31,9 @@
 - Privacy Policy: https://miror.dog/privacy/
 - Android Tester Group: https://groups.google.com/g/mirortcg
 - Google Play Store: https://play.google.com/store/apps/details?id=miror.tcg
+- Apple TestFlight App: https://apps.apple.com/app/testflight/id899247664
+- iOS TestFlight Beta Invite: https://testflight.apple.com/join/bGuqb5rJ
+- iOS App Store (in review): https://apps.apple.com/app/id6847431306
 - Discord Community: https://discord.com/invite/qJRqXfSZ3n
 - GitHub Repository (Miror Link source): https://github.com/MilkSR/Miror
 - Miror Link Documentation: https://github.com/MilkSR/Miror/tree/main/docs/miror-link
