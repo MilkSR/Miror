@@ -11,6 +11,9 @@
   <meta name="theme-color" content="#08090d" />
 
   <link rel="canonical" href="https://miror.dog/" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400..700&display=swap" rel="stylesheet" />
   <link rel="alternate" type="text/plain" href="https://miror.dog/llms.txt" title="Miror LLM summary" />
   <link rel="icon" type="image/png" sizes="48x48" href="./favicon-48.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
@@ -150,7 +153,7 @@
     }
     body {
       margin: 0;
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       background-color: #08090d;
       color: #ffffff;
       overflow-x: hidden;
@@ -203,16 +206,15 @@
         radial-gradient(60% 45% at 50% 0%, rgba(255, 255, 255, 0.03) 0%, transparent 70%),
         #08090d;
     }
-    .holo-frame {
-      padding: 2px;
-      border-radius: 1.75rem;
-      background: linear-gradient(135deg, rgba(168, 240, 255, 0.72), rgba(215, 190, 255, 0.68), rgba(156, 255, 224, 0.72));
-      box-shadow:
-        0 0 18px -6px rgba(168, 240, 255, 0.14),
-        0 0 28px -10px rgba(215, 190, 255, 0.11);
+    .phone-bezel {
+      padding: 6px;
+      border-radius: 2rem;
+      background-color: #141417;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
     }
     .stage-inner-radius {
-      border-radius: calc(1.75rem - 2px);
+      border-radius: calc(2rem - 6px);
     }
     .miror-wordmark {
       font-size: 1.625rem;
@@ -249,7 +251,7 @@
       height: 100lvh;
     }
     .stage-frame {
-      width: 231px;
+      width: 241px;
       max-width: 100%;
       transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1);
     }
@@ -376,9 +378,17 @@
       line-height: 1.65;
       color: #a3a3a3;
     }
+    .page-container {
+      max-width: 60rem;
+    }
+    .brand-byline {
+      font-size: 0.75rem;
+      color: #737373;
+      padding-left: 0.15rem;
+    }
     .hero-grid {
       display: grid;
-      gap: 1.75rem;
+      gap: 2rem;
       align-items: center;
     }
     .hero-stage {
@@ -388,75 +398,98 @@
     }
     @media (min-width: 1024px) {
       .hero-grid {
-        grid-template-columns: repeat(12, minmax(0, 1fr));
+        grid-template-columns: minmax(0, 1fr) 372px;
         column-gap: 3rem;
         row-gap: 1.75rem;
       }
       .hero-intro {
-        grid-column: 1 / 8;
+        grid-column: 1;
         grid-row: 1;
         align-self: end;
       }
       .hero-action {
-        grid-column: 1 / 8;
+        grid-column: 1;
         grid-row: 2;
         align-self: start;
       }
       .hero-stage {
-        grid-column: 8 / 13;
+        grid-column: 2;
         grid-row: 1 / 3;
         align-self: center;
       }
     }
-    .capability-line {
-      font-size: 0.875rem;
-      line-height: 1.65;
-      color: #a3a3a3;
-      max-width: 34rem;
-    }
-    .capability-sep {
-      color: #525252;
-      padding: 0 0.35rem;
-    }
-    .install-grid {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0.875rem;
-      margin-top: 1.5rem;
-    }
-    @media (min-width: 640px) {
-      .install-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-    }
-    .install-card {
-      display: flex;
-      flex-direction: column;
-      border-radius: 1.25rem;
+    .install-box {
+      border-radius: 1.375rem;
       border: 1px solid rgba(255, 255, 255, 0.14);
-      background-color: #121214;
-      padding: 1.125rem;
+      background-color: #111113;
+      padding: 1rem 1.125rem;
+      max-width: 30rem;
     }
-    .install-card-head {
+    .install-box-head {
       display: flex;
-      align-items: baseline;
+      flex-wrap: wrap;
+      align-items: center;
       justify-content: space-between;
-      gap: 0.5rem;
+      gap: 0.625rem;
     }
-    .install-card-title {
-      font-size: 0.9375rem;
+    .platform-switch-bar {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.125rem;
+      border-radius: 9999px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background-color: #08090d;
+      padding: 0.2rem;
+      font-size: 0.75rem;
+      line-height: 1rem;
+    }
+    .platform-pill {
+      position: absolute;
+      top: 0.2rem;
+      bottom: 0.2rem;
+      left: 0;
+      width: 0;
+      border-radius: 9999px;
+      background-color: #ffffff;
+      transform: translate3d(0, 0, 0);
+      transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: transform, width;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .platform-pill.no-anim {
+      transition: none;
+    }
+    .platform-tab {
+      position: relative;
+      z-index: 1;
+      border-radius: 9999px;
+      padding: 0.325rem 0.875rem;
       font-weight: 600;
       color: #ffffff;
+      transition: color 150ms ease;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
     }
-    .install-card-sub {
+    .platform-tab.is-active,
+    .platform-tab.is-active:hover {
+      color: #000000;
+    }
+    .platform-meta {
       font-size: 0.75rem;
       color: #a3a3a3;
     }
-    .install-actions {
-      display: flex;
-      flex-direction: column;
+    .install-steps {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 0.5rem;
-      margin-top: 0.75rem;
+      margin-top: 0.875rem;
+    }
+    @media (min-width: 440px) {
+      .install-steps {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
     }
     .btn-step-primary {
       display: inline-flex;
@@ -465,7 +498,7 @@
       width: 100%;
       border-radius: 9999px;
       background-color: #ffffff;
-      padding: 0.6rem 1.125rem;
+      padding: 0.625rem 1rem;
       font-size: 0.8125rem;
       font-weight: 600;
       color: #000000;
@@ -482,7 +515,7 @@
       border-radius: 9999px;
       border: 1px solid rgba(255, 255, 255, 0.24);
       background-color: #18181b;
-      padding: 0.6rem 1.125rem;
+      padding: 0.625rem 1rem;
       font-size: 0.8125rem;
       font-weight: 500;
       color: #ffffff;
@@ -496,6 +529,84 @@
       margin-top: 0.75rem;
       font-size: 0.75rem;
       line-height: 1.5;
+      color: #a3a3a3;
+    }
+    .inline-link {
+      color: #ffffff;
+      text-decoration: underline;
+      text-decoration-color: rgba(255, 255, 255, 0.35);
+      text-underline-offset: 2px;
+      transition: text-decoration-color 150ms ease;
+    }
+    .inline-link:hover {
+      text-decoration-color: #ffffff;
+    }
+    .spec-ledger {
+      margin-top: 3.5rem;
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .spec-ledger-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    @media (min-width: 640px) {
+      .spec-ledger-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: 2.5rem;
+      }
+    }
+    .spec-row {
+      padding: 1.15rem 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .spec-label {
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: #737373;
+      letter-spacing: 0.02em;
+    }
+    .spec-title {
+      margin-top: 0.25rem;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: #ffffff;
+    }
+    .spec-desc {
+      margin-top: 0.25rem;
+      font-size: 0.8125rem;
+      line-height: 1.55;
+      color: #a3a3a3;
+    }
+    .qa-section {
+      margin-top: 3rem;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.25rem;
+    }
+    @media (min-width: 1024px) {
+      .qa-section {
+        grid-template-columns: repeat(12, minmax(0, 1fr));
+        column-gap: 3rem;
+        align-items: start;
+      }
+      .qa-head {
+        grid-column: 1 / 5;
+        padding-top: 0.75rem;
+      }
+      .qa-list {
+        grid-column: 5 / 13;
+      }
+    }
+    .qa-heading {
+      font-size: 1.125rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: #ffffff;
+    }
+    .qa-sub {
+      margin-top: 0.4rem;
+      font-size: 0.8125rem;
+      line-height: 1.55;
       color: #a3a3a3;
     }
     .icon-btn {
@@ -591,6 +702,7 @@
     .flex-col { flex-direction: column; }
     .flex-wrap { flex-wrap: wrap; }
     .items-center { align-items: center; }
+    .items-baseline { align-items: baseline; }
     .justify-center { justify-content: center; }
     .justify-between { justify-content: space-between; }
     .gap-1 { gap: 0.25rem; }
@@ -666,7 +778,7 @@
 
     @media (min-width: 640px) {
       .miror-wordmark { font-size: 1.875rem; }
-      .stage-frame { width: 259px; }
+      .stage-frame { width: 269px; }
       .stage-viewport { height: 516px; }
       .stage-tab { padding: 0.375rem 0.725rem; }
       .sm\:col-span-2 { grid-column: span 2 / span 2; }
@@ -681,7 +793,7 @@
       .sm\:px-8 { padding-left: 2rem; padding-right: 2rem; }
       .sm\:py-8 { padding-top: 2rem; padding-bottom: 2rem; }
       .sm\:text-4xl { font-size: 2.25rem; line-height: 2.5rem; }
-      .sm\:text-6xl { font-size: 3.75rem; line-height: 1; }
+      .sm\:text-5xl { font-size: 3rem; line-height: 1.08; }
       .sm\:text-lg { font-size: 1.125rem; line-height: 1.75rem; }
       .sm\:leading-\[1\.06\] { line-height: 1.06; }
     }
@@ -699,7 +811,7 @@
 <body class="miror-backdrop min-h-screen antialiased">
   <canvas id="mirorDots" class="pointer-events-none fixed inset-0 z-0" aria-hidden="true"></canvas>
 
-  <div class="relative z-10 mx-auto flex min-h-screen max-w-5xl flex-col px-5 sm:px-8">
+  <div class="page-container relative z-10 mx-auto flex min-h-screen flex-col px-5 sm:px-8">
 
     <header class="flex flex-wrap items-center justify-between gap-4 py-6 text-sm">
       <a href="./" class="flex items-center gap-3.5 text-left">
@@ -717,7 +829,10 @@
             <circle cx="12" cy="11" r="2.5" />
           </svg>
         </span>
-        <span class="miror-wordmark">Miror</span>
+        <span class="flex items-baseline gap-2">
+          <span class="miror-wordmark">Miror</span>
+          <span class="brand-byline">by milkdog</span>
+        </span>
       </a>
 
       <nav class="flex items-center gap-4 text-xs text-neutral-400 sm:gap-5" aria-label="Primary">
@@ -735,18 +850,80 @@
       <div class="hero-grid">
 
         <div id="heroIntro" class="hero-intro">
-          <h1 class="text-4xl font-bold tracking-tight text-white sm:text-6xl sm:leading-[1.06]">
+          <h1 class="text-4xl font-bold tracking-tight text-white sm:text-5xl sm:leading-[1.06]">
             Scan cards instantly.<br />
             Free. No scan limits.
           </h1>
 
-          <p class="mt-4 max-w-lg text-base leading-relaxed text-white sm:mt-6 sm:text-lg">
-            Point your camera at a card or slide through a stack with Batch Scan. No ads, no account wall. Track raw or graded copies with your own photos, check market prices and one-tap eBay sold or PriceCharting comps, and import your Collectr binder.
+          <p class="mt-4 max-w-md text-base leading-relaxed text-white sm:mt-6 sm:text-lg">
+            Point your camera at a card or slide through a stack. Track raw and graded binders, check live comps, or import from Collectr.
           </p>
         </div>
 
+        <div id="heroAction" class="hero-action">
+          <div id="installBox" class="install-box">
+            <div class="install-box-head">
+              <div id="platformSwitchBar" class="platform-switch-bar" role="tablist" aria-label="Choose platform">
+                <span id="platformSwitchPill" aria-hidden="true" class="platform-pill no-anim"></span>
+                <button type="button" role="tab" id="tabAndroid" aria-controls="panelAndroid" aria-selected="true" tabindex="0" data-platform="android" class="platform-tab is-active">Android</button>
+                <button type="button" role="tab" id="tabIos" aria-controls="panelIos" aria-selected="false" tabindex="-1" data-platform="ios" class="platform-tab">iOS</button>
+              </div>
+              <span id="platformMeta" class="platform-meta">Google Play Beta</span>
+            </div>
+
+            <div id="panelAndroid" role="tabpanel" aria-labelledby="tabAndroid">
+              <div class="install-steps">
+                <a
+                  href="https://groups.google.com/g/mirortcg"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-step-secondary"
+                >
+                  1. Join Tester Group
+                </a>
+                <a
+                  href="https://play.google.com/store/apps/details?id=miror.tcg"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-step-primary"
+                >
+                  2. Install on Google Play
+                </a>
+              </div>
+              <p class="install-note">
+                Join the Google Group once with your Play Store account to unlock the beta download.
+              </p>
+            </div>
+
+            <div id="panelIos" role="tabpanel" aria-labelledby="tabIos" class="hidden">
+              <div class="install-steps">
+                <a
+                  href="https://apps.apple.com/app/testflight/id899247664"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-step-secondary"
+                >
+                  1. Get TestFlight
+                </a>
+                <!-- Swap TestFlight CTA to direct App Store link once approved: https://apps.apple.com/app/id6847431306 -->
+                <a
+                  href="https://testflight.apple.com/join/bGuqb5rJ"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn-step-primary"
+                >
+                  2. Join Miror Beta
+                </a>
+              </div>
+              <p class="install-note">
+                Install Apple's TestFlight app, then open the invite link. App Store release is in review; check back shortly or hop in <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="inline-link">Discord</a> if Apple's TestFlight check is still wrapping up.
+              </p>
+            </div>
+          </div>
+        </div>
+
         <div id="heroStage" class="hero-stage">
-          <div id="phoneStageBox" class="holo-frame stage-frame">
+          <div id="phoneStageBox" class="phone-bezel stage-frame">
             <button
               id="stageZoomBtn"
               type="button"
@@ -781,77 +958,40 @@
           </p>
         </div>
 
-        <div id="heroAction" class="hero-action">
-          <p class="capability-line">
-            Western-language Pokémon cards (no Asian sets yet; MTG planned next)<span class="capability-sep" aria-hidden="true">&middot;</span>Offline on-device scanning when signal drops<span class="capability-sep" aria-hidden="true">&middot;</span>Collectr CSV import &amp; .mir ZIP/CSV backups<span class="capability-sep" aria-hidden="true">&middot;</span>Cross-platform Android &amp; iOS Miror Link
-          </p>
-
-          <div class="install-grid">
-            <div class="install-card">
-              <div class="install-card-head">
-                <h2 class="install-card-title">Android</h2>
-                <span class="install-card-sub">Google Play Beta</span>
-              </div>
-              <div class="install-actions">
-                <a
-                  href="https://groups.google.com/g/mirortcg"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="btn-step-secondary"
-                >
-                  1. Join Tester Group
-                </a>
-                <a
-                  href="https://play.google.com/store/apps/details?id=miror.tcg"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="btn-step-primary"
-                >
-                  2. Install on Google Play
-                </a>
-              </div>
-              <p class="install-note">
-                Join the Google Group once with your Play Store account so Google Play unlocks the beta download.
-              </p>
-            </div>
-
-            <div class="install-card">
-              <div class="install-card-head">
-                <h2 class="install-card-title">iOS</h2>
-                <span class="install-card-sub">iPhone &amp; iPad &middot; TestFlight Beta</span>
-              </div>
-              <div class="install-actions">
-                <a
-                  href="https://apps.apple.com/app/testflight/id899247664"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="btn-step-secondary"
-                >
-                  1. Get TestFlight
-                </a>
-                <!-- Swap TestFlight CTA to direct App Store link once approved: https://apps.apple.com/app/id6847431306 -->
-                <a
-                  href="https://testflight.apple.com/join/bGuqb5rJ"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="btn-step-primary"
-                >
-                  2. Join Miror Beta
-                </a>
-              </div>
-              <p class="install-note">
-                Install Apple's TestFlight app, then open the invite link. App Store release is in review; if Apple's TestFlight check is still wrapping up, check back shortly or hop in <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="text-white underline decoration-white/30 underline-offset-2 transition hover:text-white">Discord</a>.
-              </p>
-            </div>
-          </div>
-        </div>
-
       </div>
     </main>
 
-    <section aria-label="Frequently asked questions" class="mt-10 border-t border-white/10 pt-6">
-      <h2 class="text-sm font-medium text-neutral-400">Questions</h2>
-      <div class="mt-2">
+    <section aria-label="Overview details" class="spec-ledger">
+      <div class="spec-ledger-grid">
+        <div class="spec-row">
+          <div class="spec-label">Cards</div>
+          <div class="spec-title">Western-language Pokémon</div>
+          <p class="spec-desc">English, French, Spanish, German, Italian &amp; Brazilian Portuguese. No Asian sets yet; Magic: The Gathering planned next.</p>
+        </div>
+        <div class="spec-row">
+          <div class="spec-label">Pricing</div>
+          <div class="spec-title">Market prices &amp; live comps</div>
+          <p class="spec-desc">On-demand price refreshes when online (with bundled snapshots offline) and one-tap PriceCharting, TCGplayer, Cardmarket &amp; eBay sold comps.</p>
+        </div>
+        <div class="spec-row">
+          <div class="spec-label">Storage</div>
+          <div class="spec-title">Local-first &amp; Collectr import</div>
+          <p class="spec-desc">No ads or account wall. Keeps scanning when venue signal drops, imports Collectr CSVs, and exports CSV or .mir ZIP backups anytime.</p>
+        </div>
+        <div class="spec-row">
+          <div class="spec-label">Miror Link</div>
+          <div class="spec-title">Cross-platform binder share</div>
+          <p class="spec-desc">Browse a nearby collector's shared binder directly between Android and iPhone with no servers or share codes.</p>
+        </div>
+      </div>
+    </section>
+
+    <section aria-label="Frequently asked questions" class="qa-section">
+      <div class="qa-head">
+        <h2 class="qa-heading">Questions</h2>
+        <p class="qa-sub">Feedback, bug reports, or iOS release updates in <a href="https://discord.com/invite/qJRqXfSZ3n" target="_blank" rel="noopener noreferrer" class="inline-link">Discord</a>.</p>
+      </div>
+      <div class="qa-list">
         <details class="faq-item">
           <summary>What works offline, and what needs an internet connection?</summary>
           <p class="faq-body">
@@ -867,13 +1007,13 @@
         <details class="faq-item">
           <summary>Does Miror require an account or subscription?</summary>
           <p class="faq-body">
-            No. Miror is free on Android and iOS (iPhone and iPad) with unlimited scans, no ads, no account or sign-up wall, local collection storage, Collectr CSV import, and CSV or .mir ZIP backup export. Optional outbound marketplace links (PriceCharting, TCGplayer, Cardmarket, eBay) may include affiliate links. See our <a href="./privacy/" class="text-white underline decoration-white/30 underline-offset-2 transition hover:text-white">Privacy Policy</a> for details.
+            No. Miror is free on Android and iOS (iPhone and iPad) with unlimited scans, no ads, no account or sign-up wall, local collection storage, Collectr CSV import, and CSV or .mir ZIP backup export. Optional outbound marketplace links (PriceCharting, TCGplayer, Cardmarket, eBay) may include affiliate links. See our <a href="./privacy/" class="inline-link">Privacy Policy</a> for details.
           </p>
         </details>
         <details class="faq-item">
           <summary>What is Miror Link?</summary>
           <p class="faq-body">
-            Miror Link lets two nearby collectors connect directly across Android and iOS (Android to Android, iPhone to iPhone, or Android to iPhone) to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, and signed catalog updates can be relayed peer-to-peer with user approval. Read the source-available <a href="https://github.com/MilkSR/Miror/tree/main/docs/miror-link" target="_blank" rel="noopener noreferrer" class="text-white underline decoration-white/30 underline-offset-2 transition hover:text-white">Miror Link documentation on GitHub</a>.
+            Miror Link lets two nearby collectors connect directly across Android and iOS (Android to Android, iPhone to iPhone, or Android to iPhone) to browse each other's shared collections read-only without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, and signed catalog updates can be relayed peer-to-peer with user approval. Read the source-available <a href="https://github.com/MilkSR/Miror/tree/main/docs/miror-link" target="_blank" rel="noopener noreferrer" class="inline-link">Miror Link documentation on GitHub</a>.
           </p>
         </details>
       </div>
@@ -905,7 +1045,7 @@
     <button id="prevShotBtn" type="button" class="icon-btn absolute left-4 top-1/2 -translate-y-1/2" aria-label="Previous screenshot">
       <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
     </button>
-    <div class="holo-frame">
+    <div class="phone-bezel">
       <img id="lightboxImg" src="" alt="" class="stage-inner-radius block max-h-[85vh] w-auto max-w-[88vw] bg-black" />
       <video id="lightboxVideo" src="./scan-demo.mp4" loop muted playsinline preload="none" aria-label="Miror live card scanning demo" class="stage-inner-radius hidden max-h-[85vh] w-auto max-w-[88vw] bg-black"></video>
     </div>
@@ -929,6 +1069,107 @@
           brandIconFallback.classList.remove('hidden');
         });
       }
+
+      // OS-detected [ Android | iOS ] install switcher
+      const platformSwitchBar = document.getElementById('platformSwitchBar');
+      const platformSwitchPill = document.getElementById('platformSwitchPill');
+      const platformMeta = document.getElementById('platformMeta');
+      const platformTabs = Array.from(document.querySelectorAll('.platform-tab'));
+      const panelAndroid = document.getElementById('panelAndroid');
+      const panelIos = document.getElementById('panelIos');
+      let currentPlatform = 'android';
+      let platformMetrics = {};
+
+      function detectPlatform() {
+        try {
+          const params = new URLSearchParams(window.location.search);
+          const q = (params.get('platform') || '').toLowerCase();
+          if (q === 'ios' || q === 'android') return q;
+        } catch (e) {}
+        const hash = (window.location.hash || '').toLowerCase();
+        if (hash === '#ios') return 'ios';
+        if (hash === '#android') return 'android';
+        const ua = navigator.userAgent || '';
+        const uaPlatform = (navigator.userAgentData && navigator.userAgentData.platform) ? navigator.userAgentData.platform : '';
+        if (/iPad|iPhone|iPod/i.test(ua) || uaPlatform === 'iOS' || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+          return 'ios';
+        }
+        if (/Android/i.test(ua) || uaPlatform === 'Android') {
+          return 'android';
+        }
+        if (/Macintosh|Mac OS X/i.test(ua)) {
+          return 'ios';
+        }
+        return 'android';
+      }
+
+      function measurePlatformTabs() {
+        platformMetrics = {};
+        platformTabs.forEach((t) => {
+          platformMetrics[t.dataset.platform] = { left: t.offsetLeft, width: t.offsetWidth };
+        });
+        positionPlatformPill(currentPlatform, true);
+      }
+
+      function positionPlatformPill(platform, instant) {
+        if (!platformSwitchPill || !platformMetrics[platform]) return;
+        const m = platformMetrics[platform];
+        if (instant) platformSwitchPill.classList.add('no-anim');
+        platformSwitchPill.style.transform = 'translate3d(' + m.left + 'px, 0, 0)';
+        platformSwitchPill.style.width = m.width + 'px';
+        if (instant) {
+          requestAnimationFrame(() => platformSwitchPill.classList.remove('no-anim'));
+        }
+      }
+
+      function setPlatform(platform, instant) {
+        currentPlatform = platform === 'ios' ? 'ios' : 'android';
+        const isIos = currentPlatform === 'ios';
+        if (panelAndroid) panelAndroid.classList.toggle('hidden', isIos);
+        if (panelIos) panelIos.classList.toggle('hidden', !isIos);
+        if (platformMeta) {
+          platformMeta.textContent = isIos ? 'iPhone & iPad \u00b7 TestFlight Beta' : 'Google Play Beta';
+        }
+        platformTabs.forEach((tab) => {
+          const active = tab.dataset.platform === currentPlatform;
+          tab.classList.toggle('is-active', active);
+          tab.setAttribute('aria-selected', active ? 'true' : 'false');
+          tab.setAttribute('tabindex', active ? '0' : '-1');
+        });
+        positionPlatformPill(currentPlatform, Boolean(instant));
+        window.dispatchEvent(new Event('miror:stagesize'));
+      }
+
+      platformTabs.forEach((tab) => {
+        tab.addEventListener('click', () => setPlatform(tab.dataset.platform, false));
+      });
+
+      if (platformSwitchBar) {
+        platformSwitchBar.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            e.stopPropagation();
+            const next = currentPlatform === 'android' ? 'ios' : 'android';
+            setPlatform(next, false);
+            const activeTab = platformTabs.find((t) => t.dataset.platform === next);
+            if (activeTab) activeTab.focus();
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            e.stopPropagation();
+            setPlatform('android', false);
+            if (platformTabs[0]) platformTabs[0].focus();
+          } else if (e.key === 'End') {
+            e.preventDefault();
+            e.stopPropagation();
+            setPlatform('ios', false);
+            if (platformTabs[1]) platformTabs[1].focus();
+          }
+        });
+      }
+
+      currentPlatform = detectPlatform();
+      measurePlatformTabs();
+      setPlatform(currentPlatform, true);
 
       const slides = Array.from(document.querySelectorAll('.shot-slide'));
       const scanDemoVideo = document.getElementById('scanDemoVideo');
@@ -971,10 +1212,13 @@
       function syncStageSize(idx) {
         if (!stageBoxEl || !stageZoomBtn || !slides[idx]) return;
         const aspect = parseFloat(slides[idx].dataset.aspect || '0.4944');
-        const vh = stageZoomBtn.clientHeight || (window.innerWidth >= 640 ? 516 : 460);
+        const baseH = window.innerWidth >= 640 ? 516 : 460;
         const maxW = (heroStageEl && heroStageEl.clientWidth) ? heroStageEl.clientWidth : (window.innerWidth - 40);
-        const targetW = Math.min(maxW, Math.round(vh * aspect) + 4);
+        const idealW = Math.round(baseH * aspect) + 14;
+        const targetW = Math.min(maxW, idealW);
+        const targetH = targetW < idealW ? Math.round((targetW - 14) / aspect) : baseH;
         stageBoxEl.style.width = targetW + 'px';
+        stageZoomBtn.style.height = targetH + 'px';
         clearTimeout(stageSizeTimer);
         stageSizeTimer = setTimeout(() => {
           window.dispatchEvent(new Event('miror:stagesize'));
@@ -1091,10 +1335,14 @@
       syncStageSize(currentIdx);
       measureTabs();
       if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(measureTabs);
+        document.fonts.ready.then(() => {
+          measurePlatformTabs();
+          measureTabs();
+        });
       }
       window.addEventListener('resize', () => {
         syncStageSize(currentIdx);
+        measurePlatformTabs();
         measureTabs();
       }, { passive: true });
 
