@@ -58,7 +58,7 @@ object MirorLinkStagingJanitor {
     /**
      * Once per process, never per Activity.
      *
-     * `MainActivity` declares no `configChanges`, so `onCreate` runs again on a rotation
+     * `MainActivity` handles window resizing, but `onCreate` runs again on a theme change
      * or the automatic theme change at sunset -- the same hazard `MirorLinkHost` is
      * process-scoped to avoid. Reclaiming on every `onCreate` would delete the staging
      * tree of a content transfer that is still running, since the coordinator outlives

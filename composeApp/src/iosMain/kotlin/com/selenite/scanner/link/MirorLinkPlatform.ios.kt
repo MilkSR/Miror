@@ -78,29 +78,18 @@ private class IosMirorLinkLifecycle : MirorLinkLifecycle {
 }
 
 internal actual fun mirorLinkLog(message: String) {
-    platform.Foundation.NSLog("MirorLink: %@", message)
+    // Kotlin/Native passes a String vararg as a C string. An Objective-C %@ format
+    // dereferences it as an object and crashes the first time Link logs a snapshot.
+    println("MirorLink: $message")
 }
 
 actual fun createMirorLinkLifecycle(): MirorLinkLifecycle = IosMirorLinkLifecycle()
 
 internal actual fun createMirorLinkTransport(): MirorLinkTransport? =
-    IosMirorLinkTransport.createIfBridgeAvailable()
+    MirorLinkBridgeRegistry.transport
 
-/**
- * Null on iOS, which is how `contentInstall = false` is advertised to peers.
- *
- * iOS has no writable content storage at all today: `DatabaseSyncManager` reads
- * `cards.db` straight out of `NSBundle`, and there is no iOS `ContentAssets` or
- * `ContentUpdateManager`. Peer content install stays off until that parity work --
- * writable versioned storage, atomic activation, gallery reload, startup recovery, and
- * fallback -- exists and has been device-tested on its own.
- */
-internal actual fun createMirorLinkContentGateway(): MirorLinkContentGateway? = null
+internal actual fun createMirorLinkContentGateway(): MirorLinkContentGateway? =
+    IosMirorLinkContentGateway()
 
-/**
- * Null on iOS for now, so iOS neither offers nor requests card photos and both sides fall
- * back to catalog images. Implementing it needs UIImage downscaling and a session cache
- * that can be verified on real hardware; shipping an unverified version would be worse
- * than not advertising the capability at all.
- */
-internal actual fun createMirorLinkPhotoCodec(): MirorLinkPhotoCodec? = null
+internal actual fun createMirorLinkPhotoCodec(): MirorLinkPhotoCodec? =
+    IosMirorLinkPhotoCodec()

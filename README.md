@@ -2,7 +2,7 @@
 
 <img src="images/title.svg" width="420" height="50" alt="Miror TCG Scanner" />
 
-**[miror.dog](https://miror.dog/)** · **[Android Beta (Tester Group)](https://groups.google.com/g/mirortcg)** · **[Google Play](https://play.google.com/store/apps/details?id=miror.tcg)** · **[Discord](https://discord.com/invite/qJRqXfSZ3n)** · **[Privacy Policy](https://miror.dog/privacy/)**
+**[miror.dog](https://miror.dog/)** · **[Android Beta (Tester Group)](https://groups.google.com/g/mirortcg)** · **[Google Play](https://play.google.com/store/apps/details?id=miror.tcg)** · **[iOS Beta (TestFlight)](https://testflight.apple.com/join/bGuqb5rJ)** · **[Discord](https://discord.com/invite/qJRqXfSZ3n)** · **[Privacy Policy](https://miror.dog/privacy/)**
 
 Miror is a card scanner and collection manager for Pokemon TCG collectors. Point
 the camera at a card, let Miror identify it, save the scan, track the copy you
@@ -22,9 +22,10 @@ binder.
 - supports collection backup, restore, and compact Miror Sigil sharing;
 - supports direct nearby collection browsing through Miror Link.
 
-Android is Miror's current primary release platform. Miror shares much of its
-application code with iOS through Kotlin Multiplatform, but Miror Link is not yet
-enabled on iOS.
+Miror runs on both Android (Google Play Beta) and iOS (iPhone and iPad via
+TestFlight), sharing core application logic through Kotlin Multiplatform with
+Miror Link enabled across both platforms (including cross-platform Android and
+iPhone sessions).
 
 ## Source availability
 
@@ -34,8 +35,8 @@ manifest and signed-content boundaries needed for its peer-facing behavior.
 
 This is the production Miror Link implementation used by the application, not a
 separate demonstration or simplified reference version. The rest of the Miror
-application—including the scanner, general collection-management code, and most
-application screens—remains private for now.
+application (including the scanner, general collection-management code, and most
+application screens) remains private for now.
 
 ## Miror Link
 

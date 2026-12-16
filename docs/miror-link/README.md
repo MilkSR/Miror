@@ -1,6 +1,6 @@
 # Miror Link
 
-**[miror.dog](https://miror.dog/)** · **[Repository Root](../../README.md)** · **[Discord](https://discord.com/invite/qJRqXfSZ3n)**
+**[miror.dog](https://miror.dog/)** · **[Repository Root](../../README.md)** · **[iOS Beta (TestFlight)](https://testflight.apple.com/join/bGuqb5rJ)** · **[Discord](https://discord.com/invite/qJRqXfSZ3n)**
 
 Miror is a card scanner and collection manager for Pokemon TCG collectors. Point
 the camera at a card, let Miror identify it, save the scan, and keep track of the
@@ -86,9 +86,12 @@ package checks before it can reach the application catalog.
 
 ## Platform status
 
-Android is the currently supported Miror Link platform.
+Miror Link is supported on both Android and iOS (iPhone and iPad), including
+cross-platform connections between Android and iPhone, on-demand local card
+photos, and signed content update relay across both platforms.
 
-The shared Kotlin implementation and Swift-facing iOS transport are included here.
+Both the Android and iOS production transports, photo codecs, and signed-content
+verification gates are included here alongside the shared Kotlin implementation.
 
 ## Source layout
 

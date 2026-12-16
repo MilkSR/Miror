@@ -1,6 +1,8 @@
 package com.selenite.scanner.data
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
@@ -245,6 +247,46 @@ object ContentAssets {
      * ships as a matched, self-consistent set.
      */
     fun openBundled(context: Context, name: String): InputStream = context.assets.open(name)
+
+    /**
+     * Pins a related set of reads to one tag directory or the bundle. If the tag is
+     * pruned during a load, a missing file fails that load so the caller can retry
+     * the entire set from the bundle.
+     */
+    internal fun source(context: Context, installedTag: String?): Source = Source(context, installedTag)
+
+    internal class Source internal constructor(private val context: Context, val installedTag: String?) {
+        private val dir = installedTag?.let { tagDir(context, it) }
+
+        fun open(name: String): InputStream =
+            if (dir == null) openBundled(context, name) else File(dir, name).inputStream()
+
+        fun contains(name: String): Boolean =
+            if (dir == null) runCatching { open(name).use { true } }.getOrDefault(false)
+            else File(dir, name).isFile
+
+        fun openFdOrNull(name: String): AssetFileDescriptor? = runCatching {
+            if (dir == null) return@runCatching context.assets.openFd(name)
+            val pfd = ParcelFileDescriptor.open(File(dir, name), ParcelFileDescriptor.MODE_READ_ONLY)
+            var transferred = false
+            try {
+                val length = pfd.statSize
+                if (length < 0L) null else AssetFileDescriptor(pfd, 0L, length).also { transferred = true }
+            } finally {
+                if (!transferred) pfd.close()
+            }
+        }.getOrNull()
+    }
+
+    /** Opens a single uncompressed asset, preferring an installed copy when present. */
+    fun openFdOrNull(context: Context, name: String, bundledOnly: Boolean = false): AssetFileDescriptor? {
+        if (!bundledOnly) {
+            installedTag(context)?.let { tag ->
+                source(context, tag).openFdOrNull(name)?.let { return it }
+            }
+        }
+        return source(context, null).openFdOrNull(name)
+    }
 
     /**
      * Promotes a staged tag directory to live by atomically rewriting the

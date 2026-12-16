@@ -85,27 +85,25 @@ internal suspend fun awaitMirorLinkTask(
  * permissions and 33+ replaces location with `NEARBY_WIFI_DEVICES`.
  */
 object MirorLinkPermissions {
-    fun required(): List<String> = buildList {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    internal fun requiredForSdk(sdkInt: Int): List<String> = buildList {
+        if (sdkInt >= Build.VERSION_CODES.S) {
             add(Manifest.permission.BLUETOOTH_SCAN)
             add(Manifest.permission.BLUETOOTH_ADVERTISE)
             add(Manifest.permission.BLUETOOTH_CONNECT)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        } else {
+            // Android 12 and lower (API <= 32) lack NEARBY_WIFI_DEVICES, so Nearby Connections
+            // Wi-Fi discovery requires fine + coarse location there (requested together as
+            // Android 12+ requires). On Android 13+ (API 33+), neverForLocation on BLUETOOTH_SCAN
+            // and NEARBY_WIFI_DEVICES replaces location completely, matching maxSdkVersion="32".
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
-        // Location is required on **every** API level Miror supports, not just the legacy
-        // branch. Measured on a Pixel 9 (API 37): startDiscovery rejects with
-        // MISSING_PERMISSION_ACCESS_COARSE_LOCATION, then with
-        // MISSING_PERMISSION_ACCESS_FINE_LOCATION, until both are held.
-        //
-        // This is the direct cost of not asserting neverForLocation on BLUETOOTH_SCAN,
-        // which the plan rules out because Link's ambiguity ranking really does use BLE
-        // RSSI to infer physical closeness. Both are requested together because Android 12+
-        // rejects a fine-only request.
-        add(Manifest.permission.ACCESS_FINE_LOCATION)
-        add(Manifest.permission.ACCESS_COARSE_LOCATION)
     }.distinct()
+
+    fun required(): List<String> = requiredForSdk(Build.VERSION.SDK_INT)
 
     fun allGranted(context: Context): Boolean = required().all {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED

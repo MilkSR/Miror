@@ -72,7 +72,7 @@ object ContentUpdateManager {
     /**
      * Startup work runs here rather than on the Activity's `lifecycleScope`.
      *
-     * MainActivity declares no `configChanges`, so a theme change -- including
+     * MainActivity still recreates for theme changes -- including
      * the automatic one at sunset -- destroys and recreates it, cancelling
      * `lifecycleScope` and every coroutine started from it. A content download
      * in flight dies with it: verified on device, a config change mid-transfer
@@ -105,8 +105,6 @@ object ContentUpdateManager {
         }
         val appContext = context.applicationContext
         startupJob = appScope.launch {
-            DatabaseHelper.copyDatabaseFromAssets(appContext)
-
             // The startup merge takes the same lock every install takes, so the
             // two can never write card rows at once. The guard above stops a
             // recreated Activity duplicating this job, but it cannot help once

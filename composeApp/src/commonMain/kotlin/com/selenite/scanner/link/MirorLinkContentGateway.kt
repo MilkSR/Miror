@@ -3,10 +3,7 @@ package com.selenite.scanner.link
 internal data class MirorLinkContentCapability(
     /** This device can offer its active content to a peer. */
     val canServe: Boolean,
-    /**
-     * This device can install content received from a peer. False on iOS until its
-     * writable content storage, atomic activation, and gallery reload reach parity.
-     */
+    /** This device can install signed content received from a peer. */
     val canInstall: Boolean,
     val activeVersion: Int,
 )
@@ -70,10 +67,7 @@ internal sealed interface MirorLinkContentInstallResult {
     data object Superseded : MirorLinkContentInstallResult
 }
 
-/**
- * Platform bridge for peer content relay. Null on platforms without one, which is how
- * iOS reports `contentInstall = false` until updater parity lands.
- */
+/** Platform bridge for peer content relay. Null on platforms without one. */
 internal interface MirorLinkContentGateway {
     fun capability(): MirorLinkContentCapability
 

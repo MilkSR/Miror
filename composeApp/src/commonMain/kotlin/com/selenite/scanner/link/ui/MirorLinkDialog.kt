@@ -1,8 +1,12 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.selenite.scanner.link.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,12 +30,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.selenite.scanner.link.MirorLinkAvailabilityUi
@@ -63,10 +71,16 @@ internal fun MirorLinkDialog(
     onUseSigilInstead: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    // Multiple peer choices gain useful side-by-side capacity. Brief consent/status states
+    // retain their focused surface; this presentation choice never owns the radio session.
+    val expandedPeerChoices = state.showChooser && state.candidates.size >= 3 &&
+        storedNickname.isNotBlank() && state.phase != MirorLinkPhase.Failed &&
+        state.availability in setOf(MirorLinkAvailabilityUi.Ready, MirorLinkAvailabilityUi.Unknown)
     ShareDialogFrame(
         title = "Miror Link",
         icon = { Icon(Icons.Filled.Cable, null, tint = Color.White.copy(alpha = 0.9f)) },
         onDismiss = onDismiss,
+        maxWidth = if (expandedPeerChoices) 960.dp else 520.dp,
     ) {
         when {
             // Kept ahead of everything else as a safety net: if a chooser somehow appears
@@ -137,8 +151,8 @@ private fun NicknameSetup(
     onNicknameChosen: (String) -> Unit,
     becauseOfChooser: Boolean = false,
 ) {
-    var draft by remember { mutableStateOf("") }
-    val sanitized = MirorLinkProtocol.sanitizeNickname(draft)
+    var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    val sanitized = MirorLinkProtocol.sanitizeNickname(draft.text)
     val valid = sanitized.isNotBlank() && MirorLinkProtocol.isNicknameWithinBounds(sanitized)
 
     Text(
@@ -161,10 +175,14 @@ private fun NicknameSetup(
         colors = mirorShareOutlinedTextFieldColors(),
         shape = RoundedCornerShape(22.dp),
         singleLine = true,
-        isError = draft.isNotBlank() && !valid,
+        isError = draft.text.isNotBlank() && !valid,
     )
     Spacer(Modifier.height(12.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Button(
             onClick = { onNicknameChosen(sanitized) },
             enabled = valid,
@@ -234,7 +252,11 @@ private fun ProgressBody(
     }
 
     Spacer(Modifier.height(16.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         if (state.phase == MirorLinkPhase.TimedOut) {
             OutlinedButton(
                 onClick = onUseSigilInstead,
@@ -247,7 +269,6 @@ private fun ProgressBody(
             ) {
                 Text("Use a Sigil")
             }
-            Spacer(Modifier.width(8.dp))
             Button(onClick = onRetry, shape = RoundedCornerShape(50)) {
                 Text("Try again")
             }
@@ -276,11 +297,16 @@ private fun PeerChooser(candidates: List<MirorLinkPeerChoice>, onChoosePeer: (St
     )
     Spacer(Modifier.height(4.dp))
     Text(
-        "Miror couldn't tell which phone is closest, so it's asking instead of guessing.",
+        "Miror couldn't tell which phone is closest.",
         style = MaterialTheme.typography.bodySmall,
         color = Color.White.copy(alpha = 0.6f),
     )
     Spacer(Modifier.height(12.dp))
+    val density = LocalDensity.current
+    val minimumPeerWidth = with(density) { 320.dp.toPx() * fontScale.coerceAtLeast(1f) }
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
     candidates.forEach { candidate ->
         OutlinedButton(
             onClick = { onChoosePeer(candidate.key) },
@@ -296,9 +322,26 @@ private fun PeerChooser(candidates: List<MirorLinkPeerChoice>, onChoosePeer: (St
                 text = candidate.differentiator
                     ?.let { "${candidate.nickname}  ·  $it" }
                     ?: candidate.nickname,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+        },
+    ) { measurables, constraints ->
+        val gap = 16.dp.roundToPx()
+        val width = constraints.maxWidth
+        val columns = if (candidates.size >= 3 && width >= minimumPeerWidth * 2 + gap) 2 else 1
+        val choiceWidth = (width - gap * (columns - 1)) / columns
+        val choices = measurables.map { it.measure(Constraints(minWidth = choiceWidth, maxWidth = choiceWidth)) }
+        val rows = choices.chunked(columns)
+        val heights = rows.map { row -> row.maxOf { it.height } }
+        // ShareDialogFrame previously supplied 14dp between the individual peer buttons.
+        val rowGap = 14.dp.roundToPx()
+        layout(width, constraints.constrainHeight(heights.sum() + rowGap * (rows.size - 1).coerceAtLeast(0))) {
+            var y = 0
+            rows.forEachIndexed { index, row ->
+                row.forEachIndexed { column, choice -> choice.placeRelative(column * (choiceWidth + gap), y) }
+                y += heights[index] + rowGap
+            }
         }
     }
 }
@@ -316,7 +359,7 @@ private fun ContentOfferBody(
         // Round up: the consent prompt must never describe a transfer as smaller than
         // the bytes the user is agreeing to receive.
         ?.let { ", ${((it + mebibyte - 1) / mebibyte).coerceAtLeast(1)} MB" }
-        ?: ", size unavailable"
+        ?: ""
     Text(
         "${offer.peerNickname}'s Miror has newer card data (v${offer.offeredVersion}$size). " +
             "Receive this update directly from their phone?",
@@ -330,7 +373,11 @@ private fun ContentOfferBody(
         color = Color.White.copy(alpha = 0.6f),
     )
     Spacer(Modifier.height(16.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         OutlinedButton(
             onClick = onDecline,
             shape = RoundedCornerShape(50),
@@ -342,7 +389,6 @@ private fun ContentOfferBody(
         ) {
             Text("Not now")
         }
-        Spacer(Modifier.width(8.dp))
         Button(onClick = onAccept, shape = RoundedCornerShape(50)) {
             Text("Receive update")
         }
@@ -383,7 +429,11 @@ private fun PermissionBody(onRequestPermissions: () -> Unit, onUseSigilInstead: 
         color = Color.White.copy(alpha = 0.8f),
     )
     Spacer(Modifier.height(16.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         OutlinedButton(
             onClick = onUseSigilInstead,
             shape = RoundedCornerShape(50),
@@ -395,7 +445,6 @@ private fun PermissionBody(onRequestPermissions: () -> Unit, onUseSigilInstead: 
         ) {
             Text("Use a Sigil")
         }
-        Spacer(Modifier.width(8.dp))
         Button(onClick = onRequestPermissions, shape = RoundedCornerShape(50)) {
             Text("Continue")
         }
@@ -410,7 +459,11 @@ private fun UnavailableBody(
 ) {
     Text(message, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.8f))
     Spacer(Modifier.height(16.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         OutlinedButton(
             onClick = onDismiss,
             shape = RoundedCornerShape(50),
@@ -422,7 +475,6 @@ private fun UnavailableBody(
         ) {
             Text("Close")
         }
-        Spacer(Modifier.width(8.dp))
         Button(onClick = onUseSigilInstead, shape = RoundedCornerShape(50)) {
             Text("Share a Sigil")
         }
@@ -451,7 +503,11 @@ private fun FailureBody(
         }
     }
     Spacer(Modifier.height(16.dp))
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         OutlinedButton(
             onClick = onDismiss,
             shape = RoundedCornerShape(50),
@@ -463,7 +519,6 @@ private fun FailureBody(
         ) {
             Text("Close")
         }
-        Spacer(Modifier.width(8.dp))
         Button(onClick = onUseSigilInstead, shape = RoundedCornerShape(50)) {
             Text("Share a Sigil")
         }
@@ -485,14 +540,18 @@ internal fun ShareMethodChooserDialog(
         onDismiss = onDismiss,
     ) {
         Text(
-            "Both ways share exactly the cards you picked.",
+            "Choose how to share your selected cards.",
             style = MaterialTheme.typography.bodySmall,
             color = Color.White.copy(alpha = 0.6f),
         )
         Spacer(Modifier.height(12.dp))
-        Row(
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            maxItemsInEachRow = if (maxWidth.value >= 264f * scale + 12f) 2 else 1,
         ) {
             Button(
                 onClick = onMirorLink,
@@ -500,7 +559,7 @@ internal fun ShareMethodChooserDialog(
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(50),
             ) {
-                Text("Miror Link", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Miror Link")
             }
             OutlinedButton(
                 onClick = onSigil,
@@ -512,8 +571,9 @@ internal fun ShareMethodChooserDialog(
                     containerColor = Color.White.copy(alpha = 0.06f),
                 ),
             ) {
-                Text("Sigil Code", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Sigil Code")
             }
+        }
         }
     }
 }

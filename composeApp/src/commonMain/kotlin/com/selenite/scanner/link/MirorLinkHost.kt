@@ -10,13 +10,13 @@ import kotlinx.coroutines.SupervisorJob
 /** Null on platforms that cannot run Nearby Connections at all. */
 internal expect fun createMirorLinkTransport(): MirorLinkTransport?
 
-/** Null where peer content install is not supported -- currently everywhere but Android. */
+/** Null where peer content install is unsupported. */
 internal expect fun createMirorLinkContentGateway(): MirorLinkContentGateway?
 
 /**
  * Process-scoped owner of the single Link coordinator.
  *
- * The coordinator must outlive composition. `MainActivity` declares no `configChanges`,
+ * The coordinator must outlive composition. `MainActivity` still recreates for theme/locale changes,
  * so a rotation or the automatic theme change at sunset destroys and recreates it --
  * the same hazard that silently killed content downloads until `ContentUpdateManager`
  * moved its work to an application scope. A coordinator remembered in composition would
