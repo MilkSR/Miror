@@ -1,0 +1,554 @@
+#!/usr/bin/env python3
+"""Publish the web catalog from an authenticated Miror content release.
+
+Run with Python 3.10+ and either cryptography or OpenSSL. To bootstrap, pass
+--set-id-map PATH. Later runs reuse the map in the published catalog.
+"""
+
+import argparse
+import base64
+import gzip
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import struct
+import subprocess
+import tempfile
+from collections import Counter, defaultdict
+from contextlib import closing
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+
+
+OUTPUT = Path(__file__).resolve().parents[2] / "docs/s/catalog.json"
+RELEASES = "https://api.github.com/repos/MilkSR/Miror/releases"
+FILES = ("cards.db", "master_index_v3.bin", "master_index_v3_ids.txt")
+KEYS = {
+    "0140a43a": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOocivjh2kxNix2msUUa+WMy4jlK5"
+                "kh3h/hSF+pgTE6lWhfZ4ezHTta8Cb/c+6V4pG2ASXfC4B/83X+ZgE6dGUA==",
+    "e37bb53f": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+Sp6mqrcInb34ABINbMCwrVx+94w"
+                "nFZYWtUI6uijOjFKJbtzfLCHf+FGV0evv3maf3ETi/youJ45KkkNA2Mpxw==",
+}
+
+
+def content_version(tag):
+    if not re.fullmatch(r"content-v[1-9][0-9]{0,9}", tag) or int(tag[9:]) > 0x7fffffff:
+        raise ValueError("Expected a content-vN release tag")
+    return int(tag[9:])
+
+
+def download_release(tag, dest):
+    if tag:
+        content_version(tag)
+    endpoint = RELEASES + ("/tags/" + tag if tag else "/latest")
+    with urlopen(Request(endpoint, headers={"Accept": "application/vnd.github+json"}), timeout=30) as response:
+        release = json.load(response)
+    if tag and release["tag_name"] != tag:
+        raise ValueError("GitHub returned a different release")
+    tag = release["tag_name"]
+    content_version(tag)
+    assets = {asset["name"]: asset["size"] for asset in release["assets"]}
+    for name in FILES:
+        size = assets[name]
+        if not 0 < size <= 512 * 1024 * 1024:
+            raise ValueError(f"Invalid release asset size for {name}")
+        print(f"Downloading {tag}/{name} ({size:,} bytes)", flush=True)
+        url = f"https://github.com/MilkSR/Miror/releases/download/{tag}/{name}"
+        with urlopen(url, timeout=120) as response, (dest / name).open("xb") as out:
+            while chunk := response.read(1024 * 1024):
+                if out.tell() + len(chunk) > size:
+                    raise ValueError(f"Oversized asset: {name}")
+                out.write(chunk)
+            if out.tell() != size:
+                raise ValueError(f"Incomplete download: {name}")
+    return tag
+
+
+def digest(path, body_size=None):
+    """Stream exactly the signed bytes, preserving every newline and CR."""
+    sha = hashlib.sha256()
+    remaining = path.stat().st_size if body_size is None else body_size
+    previous = b"\n"
+    marker = b"\n#miror-sig-"
+    with path.open("rb") as stream:
+        while remaining:
+            chunk = stream.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                raise ValueError(f"Truncated {path.name}")
+            if body_size is not None:
+                window = previous + chunk
+                if marker in window:
+                    raise ValueError("Multiple signature markers")
+                previous = window[-len(marker):]
+            sha.update(chunk)
+            remaining -= len(chunk)
+    return sha.digest()
+
+
+def signed_ids(path):
+    size = path.stat().st_size
+    with path.open("rb") as stream:
+        stream.seek(max(0, size - 4096))
+        tail = stream.read()
+    separator = tail.rfind(b"\n", 0, -1)
+    if separator < 0 or not tail.endswith(b"\n"):
+        raise ValueError("Missing trailing signature line")
+    line = tail[separator + 1:-1]
+    if len(line) > 512:
+        raise ValueError("Signature line too long")
+    marker, key_id, encoded = line.decode("utf-8").strip().split()
+    if marker != "#miror-sig-v1" or key_id not in KEYS:
+        raise ValueError("Unsupported signature or unknown signing key")
+    signature = base64.b64decode(encoded, validate=True)
+    if not signature:
+        raise ValueError("Empty signature")
+    return key_id, signature, digest(path, size - len(tail) + separator + 1)
+
+
+def verify_openssl(key, signature, message):
+    executable = shutil.which("openssl")
+    if not executable and os.name == "nt":
+        # Git for Windows ships OpenSSL outside the default PATH.
+        bundled = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/usr/bin/openssl.exe"
+        if bundled.is_file():
+            executable = str(bundled)
+    if not executable:
+        raise RuntimeError("Signature verification requires cryptography or OpenSSL")
+    with tempfile.TemporaryDirectory() as temp:
+        pem = Path(temp) / "key.pem"
+        sig = Path(temp) / "signature.der"
+        pem.write_bytes(b"-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(key) + b"-----END PUBLIC KEY-----\n")
+        sig.write_bytes(signature)
+        subprocess.run([executable, "dgst", "-sha256", "-verify", str(pem), "-signature", str(sig)],
+                       input=message, check=True)
+
+
+def verify_release(directory, version):
+    """ContentSignature.kt wire format. No SQLite operations before this succeeds."""
+    if not 0 < version <= 0x7fffffff:
+        raise ValueError("Invalid content version")
+    cards, index, ids = (directory / name for name in FILES)
+    key_id, signature, ids_digest = signed_ids(ids)
+    key = base64.b64decode(KEYS[key_id], validate=True)
+    message = (b"miror.content.v1\x00" + struct.pack(">I", version)
+               + digest(cards) + digest(index) + ids_digest)
+    try:
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+    except ImportError:
+        verify_openssl(key, signature, message)
+    else:
+        public_key = serialization.load_der_public_key(key)
+        if not isinstance(public_key, ec.EllipticCurvePublicKey) or not isinstance(public_key.curve, ec.SECP256R1):
+            raise ValueError("Expected ECDSA P-256")
+        public_key.verify(signature, message, ec.ECDSA(hashes.SHA256()))
+    print(f"Verified ECDSA P-256 signature for v{version} with key {key_id}")
+
+
+# Cached TCGdex variants provide displayPrice. For raw or detailed products
+# the first positive metric from TCGdexPriceFetcher.kt's precedence list wins.
+USD_KEYS = {
+    "normal": "n", "unlimited": "u", "holofoil": "h", "holo": "h",
+    "unlimited-holofoil": "l", "reverse-holofoil": "r", "reverse": "r",
+    "1st-edition": "f", "1st-edition-holofoil": "F", "market": "m",
+}
+USD_METRICS = (
+    "marketPrice", "market", "avg", "trend", "midPrice", "mid",
+    "lowPrice", "low", "highPrice", "high", "directLowPrice", "directLow",
+)
+EUR_METRICS = ("avg", "trend", "avg30", "avg7", "avg1", "low")
+PRICE_KEYS = {
+    "USD": {code: key for key, code in reversed(USD_KEYS.items())},
+    "EUR": {"a": "avg", "t": "trend", "A": "avg-holo", "T": "trend-holo",
+            "e": "fallback", "E": "fallback-holo"},
+}
+
+
+def cents(amount):
+    """Keep sub-cent values if the source supplies them."""
+    if amount is None:
+        return None
+    value = Decimal(str(amount)) * 100
+    if value <= 0:
+        return None
+    return int(value) if value == int(value) else float(value)
+
+
+def first_metric(metrics, fields):
+    for field in fields:
+        value = cents(metrics.get(field))
+        if value is not None:
+            return value
+    return None
+
+
+def add_usd(prices, key, metrics, display=None):
+    code = USD_KEYS.get(key.lower())
+    value = cents(display) or first_metric(metrics, USD_METRICS)
+    if code and value:
+        prices.setdefault(code, value)
+
+
+def add_eur(prices, metrics, holo=False, display=None):
+    """Retain both the average and trend, and a fallback only if needed."""
+    avg, trend, fallback = "ATE" if holo else "ate"
+    if value := cents(metrics.get("avg")):
+        prices.setdefault(avg, value)
+    if value := cents(metrics.get("trend")):
+        prices.setdefault(trend, value)
+    if avg not in prices and trend not in prices:
+        if value := cents(display) or first_metric(metrics, EUR_METRICS[2:]):
+            prices.setdefault(fallback, value)
+
+
+def add_product(prices, product):
+    for key, metrics in (product.get("tcgplayer") or {}).items():
+        if isinstance(metrics, dict):
+            add_usd(prices, key, metrics)
+    eur = product.get("cardmarket") or {}
+    if eur:
+        add_eur(prices, eur)
+        add_eur(prices, {key: eur.get(key + "-holo") for key in EUR_METRICS}, True)
+
+
+# Keep this set alignment in sync with candidateRemoteCardIds in TCGdexPriceFetcher.kt.
+# TCGdex's sequential Celebrations numbers cannot be derived from the printed numbers.
+CLASSIC_NUMBERS = {
+    number: f"CC{index:03}"
+    for index, number in enumerate((
+        "2_A 4_A 15_A1 73_A 8_A 15_A2 15_A3 24_A 20_A 66_A 9_A 86_A 88_A "
+        "93_A 17_A 15_A4 109_A 145_A 107_A 113_A 114_A 54_A 97_A 76_A 60_A"
+    ).split(), 1)
+}
+
+
+def candidate_remote_ids(card_id, set_id_map):
+    local_set, dash, local_number = card_id.partition("-")
+    accepted = {card_id.lower()}
+    if not dash:
+        return accepted
+    group = set_id_map.get(local_set)
+    if group is None:
+        me = re.fullmatch(r"me(\d+)(\..+)?", local_set, re.I)
+        group = "me" + me[1].zfill(2) + (me[2] or "") if me else local_set
+
+    digits = re.sub(r"\D", "", local_number)
+    code = local_set.lower()
+    number = local_number
+    if code.endswith(("tg", "gg")):
+        if digits and int(digits) <= 0x7fffffff:
+            number = code[-2:] + str(int(digits)).zfill(2)
+    elif code == "cel25c":
+        if local_number in CLASSIC_NUMBERS:
+            group, number = "cel25cc", CLASSIC_NUMBERS[local_number]
+    elif code == "ex10" and not digits:
+        group = "exu"
+    else:
+        number = local_number.lstrip("0") or "0"
+
+    numbers = {number}
+    if not number.startswith("0"):
+        numbers.update(("0" + number, "00" + number))
+    prefixed = re.fullmatch(r"(\D+)(\d+)", number)
+    if prefixed and int(prefixed[2]) <= 0x7fffffff:
+        digits = str(int(prefixed[2]))
+        numbers.update((prefixed[1] + digits.zfill(2), prefixed[1] + digits))
+    return accepted | {f"{group}-{n}".lower() for n in numbers}
+
+
+def tag_part(value):
+    return re.sub("[^a-z0-9]+", "-", str(value).strip().lower()).strip("-")
+
+
+def detail_tags(detail):
+    """TCGdexPriceFetcher.detailedVariantTags, before market-specific tags."""
+    tags = []
+    for key, value in detail.items():
+        if key in ("pricing", "variantId"):
+            continue
+        attr = tag_part(key)
+        for item in value if isinstance(value, list) else [value]:
+            if not attr or item is None or isinstance(item, (list, dict)):
+                continue
+            raw = str(item).strip()
+            if not raw or (attr == "size" and raw.lower() == "standard"):
+                continue
+            tags.append(f"variant:{attr}:{tag_part(item)}")
+    return tags
+
+
+# TCGdexPriceFetcher.selectDetailedPrice and normalizeTcgPlayerVariants.
+USD_BY_TYPE = {
+    "reverse": ("reverse-holofoil", "reverse", "holofoil", "normal", "unlimited"),
+    "holo": ("holofoil", "unlimited-holofoil", "reverse-holofoil", "reverse", "normal"),
+    "normal": ("normal", "unlimited", "holofoil", "reverse-holofoil", "reverse"),
+    "other": ("normal", "holofoil", "reverse-holofoil", "reverse", "unlimited", "unlimited-holofoil"),
+}
+USD_ORDER = ("1st-edition-holofoil", "1st-edition", "unlimited-holofoil", "holofoil",
+             "reverse-holofoil", "reverse", "normal", "unlimited")
+
+
+def detailed_usd(source, kind, tags):
+    """Select one positive metric for a physical product, including its stamp."""
+    stamped = any(f"variant:stamp:{s}" in tags for s in ("1st-edition", "first-edition", "firstedition"))
+    values = {}
+    for key, metrics in source.items():
+        if isinstance(metrics, dict) and (amount := first_metric(metrics, USD_METRICS)):
+            product = metrics.get("productId")
+            values[key.lower()] = (amount, product if product is not None else metrics.get("idProduct"))
+
+    if stamped:
+        keys = ("1st-edition-holofoil", "firsteditionholofoil") if kind == "holo" else (
+            "1st-edition", "firstedition")
+    else:
+        # With no printing match, Kotlin falls back to the first normalized key.
+        keys = USD_BY_TYPE.get(kind, USD_BY_TYPE["other"]) + USD_ORDER + tuple(sorted(values))
+    for key in keys:
+        if key in values:
+            amount, product = values[key]
+            return amount, product, key
+    return None
+
+
+def detailed_eur(source, kind):
+    # Cardmarket interleaves base and holo prices for each metric.
+    suffixes = ("-holo", "") if kind == "holo" else ("", "-holo")
+    amount = first_metric(source, (k + s for k in EUR_METRICS for s in suffixes))
+    if amount:
+        return amount, source.get("idProduct"), None
+    return None
+
+
+def product_prices(details, prices):
+    """Keep enough information to resolve printings, saved tags and fallback prices."""
+    variants = defaultdict(list)
+    simple = defaultdict(list)
+    products = defaultdict(set)
+    for detail in details:
+        pricing = detail.get("pricing")
+        if not pricing:
+            continue
+        kind = (detail.get("type") or "").lower()
+        tags = detail_tags(detail)
+        selections = {
+            "USD": detailed_usd(pricing.get("tcgplayer") or {}, kind, tags),
+            "EUR": detailed_eur(pricing.get("cardmarket") or {}, kind),
+        }
+        for currency, selection in selections.items():
+            if not selection:
+                continue
+            amount, product, key = selection
+            attributes = tags.copy()
+            if product is not None and str(product).strip():
+                attributes.append(f"variant:product:{tag_part(product)}")
+            if key:
+                attributes.append(f"variant:pricekey:{tag_part(key)}")
+            item = [amount, *dict.fromkeys(attributes)]
+            if item not in variants[currency]:
+                variants[currency].append(item)
+                products[currency].add(tag_part(product) if product is not None else "")
+                # A plain printing can be restored from the shared product ID
+                # and separate codes for physical type and TCGplayer price key.
+                if tags == [f"variant:type:{kind}"] and kind in ("normal", "reverse", "holo"):
+                    if currency == "EUR":
+                        simple[currency].append([amount, USD_KEYS[kind]])
+                    elif key in USD_ORDER and PRICE_KEYS["USD"][USD_KEYS[key]] == key:
+                        simple[currency].append([amount, USD_KEYS[kind], USD_KEYS[key]])
+
+    if not variants:
+        return {}
+    if "f" in prices or "F" in prices:
+        return {"d": dict(variants)}  # Edition selection also uses aggregate products.
+
+    # A single product may have different quotes for normal and reverse.
+    # Keeping both lets an unmatched printing use the cheapest detailed quote.
+    # Identical quotes collapse to one amount for every printing and tag.
+    compact = []
+    for currency in ("USD", "EUR"):
+        group = variants.get(currency)
+        if not group:
+            compact.append(None)
+        elif all(row[0] == group[0][0] for row in group):
+            compact.append(group[0][0])
+        elif len(products[currency]) == 1 and len(simple[currency]) == len(group):
+            compact.append([next(iter(products[currency])), *simple[currency]])
+        else:
+            return {"d": dict(variants)}
+    return {"p": compact}
+
+
+def price_data(row, set_id_map):
+    """None means the cache is suspect, including its legacy priceMarket."""
+    cache = {}
+    if row["pricingJson"]:
+        try:
+            cache = json.loads(row["pricingJson"])
+        except json.JSONDecodeError:
+            return None
+        remote = cache.get("remoteCardId") if isinstance(cache, dict) else None
+        if not isinstance(remote, str) or remote.lower() not in candidate_remote_ids(row["id"], set_id_map):
+            # For example, ecard3-H1 contains ecard3-1's pricing in both fields.
+            return None
+    sources = cache.get("sources") or {}
+    usd = sources.get("tcgplayer") or {}
+    eur = sources.get("cardmarket") or {}
+    prices = {}
+    for variant in usd.get("variants") or []:
+        add_usd(prices, variant["key"], variant.get("metrics") or {}, variant.get("displayPrice"))
+    for variant in eur.get("variants") or []:
+        add_eur(prices, variant.get("metrics") or {},
+                "holo" in variant["key"], variant.get("displayPrice"))
+    if usd.get("raw") or eur.get("raw"):
+        add_product(prices, {"tcgplayer": usd.get("raw"), "cardmarket": eur.get("raw")})
+    # Some sets expose products only through variantsDetailed.
+    details = cache.get("variantsDetailed") or []
+    for detail in details:
+        if product := detail.get("pricing"):
+            add_product(prices, product)
+    prices.update(product_prices(details, prices))
+    if not any(key in prices for key in PRICE_KEYS["USD"]):
+        if market := cents(row["priceMarket"]):
+            prices["m"] = market
+    return prices
+
+
+def compact_image(url, number, patterns):
+    """Index [prefix, zero-padding width, suffix] only for exact matches."""
+    if not url or not number:
+        return url
+    path, tail = url.rsplit("/", 1)
+    if tail.startswith(("low.", "high.")):
+        path, image_id = path.rsplit("/", 1)
+        suffix = "/" + tail
+    elif tail.endswith(".png"):
+        suffix = "_hires.png" if tail.endswith("_hires.png") else ".png"
+        image_id = tail.removesuffix(suffix)
+    else:
+        return url
+    width = 0 if image_id == number else len(image_id)
+    if number.rjust(width, "0") != image_id:
+        return url
+    return patterns.setdefault((path + "/", width, suffix), len(patterns))
+
+
+def expand_image(value, number, prefixes):
+    if not isinstance(value, int):
+        return value
+    prefix, width, suffix = prefixes[value]
+    return prefix + number.rjust(width, "0") + suffix
+
+
+def build_catalog(db, set_id_map, version, tag):
+    patterns, cards = {}, {}
+    withheld = 0
+    metadata = defaultdict(Counter)
+    supertypes = ["Pokémon", "Trainer", "Energy"]
+    for row in db.execute("""
+        SELECT id, name, number, setId, setName, releaseDate, printedTotal,
+               supertype, smallImage, largeImage, pricingJson, priceMarket
+        FROM cards ORDER BY setId, CAST(number AS INTEGER), id
+    """):
+        number = row["number"]
+        set_id = row["setId"]
+        metadata[set_id][row["setName"], row["releaseDate"], row["printedTotal"]] += 1
+        kind = row["supertype"]
+        if kind == "Pokemon":
+            kind = "Pokémon"
+        if kind not in supertypes:
+            supertypes.append(kind)
+        prices = price_data(row, set_id_map)
+        if prices is None:
+            withheld += 1
+        cards[row["id"]] = [
+            row["name"], number, set_id, supertypes.index(kind),
+            compact_image(row["smallImage"], number, patterns),
+            compact_image(row["largeImage"], number, patterns),
+            prices or {},
+        ]
+    print(f"Withheld {withheld} prices with missing or mismatched remote identities")
+    return {
+        "contentVersion": version,
+        "releaseTag": tag,
+        "supertypes": supertypes,
+        "imagePrefixes": list(patterns),
+        "priceKeys": PRICE_KEYS,
+        "priceScale": 100,
+        # In v14 basep has one promo with a later date and no printed total.
+        # Use the most frequent complete metadata tuple for each set.
+        "sets": {key: data.most_common(1)[0][0] for key, data in metadata.items()},
+        "setIdMap": set_id_map,
+        "cards": cards,
+    }
+
+
+def verify_catalog(db, catalog):
+    hosts, found = Counter(), Counter()
+    rows = 0
+    for card_id, small, large in db.execute("SELECT id, smallImage, largeImage FROM cards"):
+        row = catalog["cards"][card_id]
+        for index, expected in ((4, small), (5, large)):
+            actual = expand_image(row[index], row[1], catalog["imagePrefixes"])
+            if actual != expected:
+                raise ValueError(f"{card_id} image {index}: {actual!r} != {expected!r}")
+            hosts[urlsplit(actual).hostname if actual else "missing"] += 1
+        found.update(row[6].keys())
+        rows += 1
+    if not rows or rows != len(catalog["cards"]):
+        raise ValueError(f"Card count mismatch: {rows} vs {len(catalog['cards'])}")
+    print(f"Verified {rows:,} rows, {rows * 2:,} exact image fields, "
+          f"{len(catalog['sets'])} sets, {len(catalog['imagePrefixes'])} patterns")
+    print("Image hosts:", dict(sorted(hosts.items())))
+    print("Price fields:", dict(sorted(found.items())))
+
+
+def generate(database_path: Path, set_id_map: dict, version: int, tag: str) -> bytes:
+    """Generate the static bundle. Always compare serialized data with the DB."""
+    uri = database_path.resolve().as_uri() + "?mode=ro&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA temp_store=MEMORY")
+        catalog = build_catalog(db, set_id_map, version, tag)
+        encoded = json.dumps(catalog, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        data = encoded.replace("\u2014", "\\u2014").encode("utf-8")
+        verify_catalog(db, json.loads(data))
+        return data
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tag", help="content-vN, or omit to use the latest release")
+    parser.add_argument("--set-id-map", type=Path, help="Optional JSON map to seed the catalog")
+    args = parser.parse_args()
+    previous = json.loads(OUTPUT.read_bytes()) if OUTPUT.exists() else {}
+    mapping = (json.loads(args.set_id_map.read_bytes()) if args.set_id_map else previous.get("setIdMap"))
+    if not isinstance(mapping, dict) or not mapping or not all(isinstance(v, str) for v in mapping.values()):
+        raise ValueError("A valid --set-id-map is required to bootstrap the catalog")
+
+    with tempfile.TemporaryDirectory(prefix="miror-content-") as temp:
+        folder = Path(temp)
+        tag = download_release(args.tag, folder)
+        version = content_version(tag)
+        verify_release(folder, version)
+        if version < previous.get("contentVersion", 0):
+            print(f"Keeping newer catalog v{previous['contentVersion']}")
+            return
+        data = generate(folder / FILES[0], mapping, version, tag)
+
+    print(f"{tag}: {len(data):,} bytes raw, {len(gzip.compress(data, compresslevel=9, mtime=0)):,} bytes gzip -9")
+    print("SHA-256:", hashlib.sha256(data).hexdigest())
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    # Publish atomically only after the serialized catalog has passed every check.
+    with tempfile.TemporaryDirectory(dir=OUTPUT.parent) as temp:
+        pending = Path(temp) / OUTPUT.name
+        pending.write_bytes(data)
+        pending.replace(OUTPUT)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,11 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "5N3VUKW42A.miror.tcg",
+        "paths": ["/s", "/s/*"]
+      }
+    ]
+  }
+}

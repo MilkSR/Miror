@@ -1,0 +1,1499 @@
+(() => {
+  'use strict'
+  const SAMPLE = 'Miror:ѠⱅͽዬկճᒂღⳛⴇቂⳎΐᛎዑጤᘆᒔⲡᔪⴶⴹቺύᗯᑳቴᐊሗႵⴾᖘጩᎨիΓⲌᑷⰩᐊӿᘾէήᗓⲣᓹᑠⰒцᒶᕮᏈኇᕀᐏᕴώⳗԮሀϨⰜᔆԃ'
+  const languages = new Map([
+    ['en','English'], ['fr','French'], ['es','Spanish'], ['de','German'],
+    ['it','Italian'], ['pt-br','Portuguese (Brazil)']
+  ])
+  const classic = ('2_A 4_A 15_A1 73_A 8_A 15_A2 15_A3 24_A 20_A 66_A 9_A 86_A 88_A ' +
+    '93_A 17_A 15_A4 109_A 145_A 107_A 113_A 114_A 54_A 97_A 76_A 60_A').split(' ')
+  const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key) ? object[key] : undefined
+
+  // Match the app's candidate order. Numbers can include extra hyphens.
+  function candidateRemoteCardIds(id, map) {
+    const dash = id.indexOf('-')
+    if (dash === -1) return [id]
+    const set = id.slice(0, dash)
+    const num = id.slice(dash + 1)
+    let group = own(map, set) ?? set.replace(/^me(\d+)(\..+)?$/i,
+      (_, n, suffix = '') => 'me' + n.padStart(2, '0') + suffix)
+    const digits = num.replace(/\D/g, '')
+    const gallery = set.match(/(tg|gg)$/i)
+    let number = num
+    if (gallery) {
+      if (digits && Number(digits) <= 2147483647) {
+        number = gallery[1].toLowerCase() + String(Number(digits)).padStart(2, '0')
+      }
+    } else if (/^cel25c$/i.test(set)) {
+      const position = classic.indexOf(num)
+      if (position >= 0) {
+        group = 'cel25cc'
+        number = 'CC' + String(position + 1).padStart(3, '0')
+      }
+    } else if (/^ex10$/i.test(set) && !digits) {
+      group = 'exu'
+    } else {
+      number = num.replace(/^0+/, '') || '0'
+    }
+    const numbers = [number]
+    if (!number.startsWith('0')) numbers.push('0' + number, '00' + number)
+    const prefix = number.match(/^(\D+)(\d+)$/)
+    if (prefix && Number(prefix[2]) <= 2147483647) {
+      const n = String(Number(prefix[2]))
+      numbers.push(prefix[1] + n.padStart(2, '0'), prefix[1] + n)
+    }
+    const candidates = numbers.map(n => group + '-' + n).concat(id)
+    return candidates.filter((v, i) => candidates.findIndex(x => x.toLowerCase() === v.toLowerCase()) === i)
+  }
+
+  // Price lookups get one request. Pick the set's printed number format
+  // up front instead of probing the other candidates after a 404.
+  function priceRemoteId(id, map) {
+    const candidates = candidateRemoteCardIds(id, map)
+    const [set, number] = id.split('-')
+    if (/^swsh\d+tg$/i.test(set)) return id
+    if (/^(?:30thc?|me.*|[rz]?sv.*|pgo|swsh(?:9|10|11|12|12pt5))$/i.test(set) && /^\d+$/.test(number)) {
+      return candidates.find(v => v.endsWith('-' + number.padStart(3, '0'))) || candidates[0]
+    }
+    if (/^(?:bwp-BW|ecard[23]-H)\d+$/i.test(id)) {
+      const suffix = number.replace(/\d+$/, n => String(Number(n)).padStart(2, '0'))
+      return candidates.find(v => v.endsWith('-' + suffix)) || candidates[0]
+    }
+    return candidates[0].replace(/-gg(\d+)$/, '-GG$1')
+  }
+
+  function marketplaceLinks(card) {
+    const number = card.number.trim().replace(/^0+/, '') || card.number.trim()
+    const words = (...parts) => parts.map(s => s.trim()).filter(Boolean).join(' ')
+    const query = (...parts) => encodeURIComponent(words(...parts))
+      .replace(/[!'()*]/g, s => '%' + s.charCodeAt(0).toString(16).toUpperCase())
+    const search = query(card.name, number)
+    const innerUrl = new URL('https://www.tcgplayer.com/search/pokemon/product')
+    innerUrl.searchParams.set('productLineName', 'pokemon')
+    innerUrl.searchParams.set('q', words(card.name, card.setName))
+    innerUrl.searchParams.set('view', 'grid')
+    innerUrl.searchParams.set('ProductTypeName', 'Cards')
+    const outerUrl = new URL('https://partner.tcgplayer.com/c/6982585/1780961/21018')
+    outerUrl.searchParams.set('u', innerUrl.toString())
+    return [
+      ['PriceCharting', 'https://www.pricecharting.com/search-products?type=prices&q=' +
+        query(card.name, number, card.setName) + '&go=Go'],
+      ['TCGPlayer', outerUrl.toString()],
+      ['Cardmarket', 'https://www.cardmarket.com/en/Pokemon/Products/Search?category=-1&searchString=' +
+        search + '&searchMode=v2'],
+      ['Sold on eBay', 'https://www.ebay.com/sch/i.html?_nkw=' + search +
+        '&_sacat=0&_from=R40&rt=nc&LH_Sold=1&LH_Complete=1&mkcid=1&mkrid=711-53200-19255-0&siteid=0&campid=5339142157&toolid=80004&mkevt=1']
+    ]
+  }
+
+  function catalogImage(row, index, db) {
+    const value = row[index]
+    if (typeof value !== 'number') return value
+    const [base, width, end] = db.imagePrefixes[value]
+    return base + String(row[1]).padStart(width, '0') + end
+  }
+
+  const aggregateTypes = {
+    n:['normal','normal'], u:['unlimited','normal'], h:['holofoil','holo'],
+    l:['unlimited-holofoil','holo'], r:['reverse-holofoil','reverse'],
+    f:['1st-edition','normal'], F:['1st-edition-holofoil','holo']
+  }
+
+  function catalogProducts(prices, currency) {
+    const index = currency === 'USD' ? 0 : 1
+    const quote = prices.p?.[index]
+    if (Array.isArray(quote)) {
+      const [id, ...rows] = quote
+      return rows.map(([amount, type, key]) => {
+        const tags = ['variant:type:' + aggregateTypes[type][1]]
+        if (id) tags.push('variant:product:' + id)
+        if (key) tags.push('variant:pricekey:' + aggregateTypes[key][0])
+        return {price:amount / 100, tags}
+      })
+    }
+    return prices.d?.[currency]?.map(([cents, ...tags]) => ({price:cents / 100, tags})) || []
+  }
+
+  const marketTag = /^variant:(product|pricekey):/
+  function physicalKey(quote) {
+    return quote.tags.filter(tag => !marketTag.test(tag)).sort().join('|')
+  }
+
+  // A market ID may cover both Holo and Reverse. A price key may cover
+  // several foils. Match within the printing, foil, stamp and other attributes
+  // first, using a product ID to distinguish otherwise identical variants.
+  function mergeProducts(saved, incoming) {
+    if (!saved.length || !incoming.length) return saved.length ? saved : incoming
+    const remaining = new Set(incoming)
+    const merged = saved.map(old => {
+      const key = physicalKey(old)
+      const matches = incoming.filter(item => physicalKey(item) === key)
+      const product = old.tags.find(tag => tag.startsWith('variant:product:'))
+      const exact = matches.find(item => old.tags.every(tag => item.tags.includes(tag)))
+      let next = exact || (product && matches.find(item => item.tags.includes(product)))
+      // A provider can change or omit an ID. Only an unambiguous physical
+      // match can stand in for it.
+      if (!next && key && matches.length === 1 && saved.filter(item => physicalKey(item) === key).length === 1) {
+        next = matches[0]
+      }
+      if (!next || !remaining.delete(next)) return old
+      return {...next, tags:[...new Set([...next.tags,...old.tags])]}
+    })
+    return merged.concat([...remaining])
+  }
+
+  function mergePrices(catalog, fresh) {
+    const baseline = {...catalog, products:{}}
+    const merged = {...catalog, ...fresh, products:{}, baseline, fresh}
+    for (const currency of ['USD','EUR']) {
+      let saved = catalogProducts(catalog, currency)
+      const index = currency === 'USD' ? 0 : 1
+      const flat = catalog.p?.[index]
+      const other = catalog.p?.[1 - index]
+      // Equal prices collapse to one amount in p. The companion list still
+      // describes the printings, but its product IDs and amounts are market-specific.
+      if (typeof flat === 'number' && Array.isArray(other)) {
+        saved = other.slice(1).map(([,type]) =>
+          ({price:flat / 100, tags:['variant:type:' + aggregateTypes[type][1]]}))
+      }
+      baseline.products[currency] = saved
+      merged.products[currency] = mergeProducts(saved, fresh.products[currency])
+    }
+    return merged
+  }
+
+  function aggregateQuote(prices, key, currency) {
+    const provider = prices.fresh || prices
+    const live = provider[key] > 0 && !!provider.updated
+    return {price:prices[key] / 100, live, updated:live ? provider.updated[currency] : undefined}
+  }
+
+  // TCGdexPriceFetcher.resolveDetailedVariantEstimateFromCache. An exact saved
+  // product wins. A stale product ID may still have matching physical attributes.
+  function detailedQuote(entry, prices, currency) {
+    const variants = prices.products?.[currency] || catalogProducts(prices, currency)
+    const constant = prices.p?.[currency === 'USD' ? 0 : 1]
+    if (!variants.length) return typeof constant === 'number' ? {price:constant / 100} : null
+    const tags = (entry.tags || []).filter(t => t.startsWith('variant:') && !t.startsWith('variant:language:'))
+    const matches = required => variants.filter(v => required.every(tag => v.tags.includes(tag)))
+    const printing = v => v.tags.some(tag => {
+      if (!tag.startsWith('variant:type:')) return false
+      if (/rev/i.test(entry.printingType)) return tag.includes('reverse')
+      if (/^holo$/i.test(entry.printingType)) return tag.includes('holo') && !tag.includes('reverse')
+      return tag.includes('normal') || tag.includes('standard')
+    })
+    let candidates
+    if (tags.length) {
+      candidates = matches(tags)
+      const attributes = tags.filter(tag => !marketTag.test(tag))
+      if (!candidates.length && attributes.length) candidates = matches(attributes)
+    } else {
+      candidates = variants.filter(printing)
+      if (entry.isFirstEdition) {
+        // The app's edition selector includes aggregate TCGplayer keys that
+        // don't have a corresponding detailed product.
+        const available = variants.slice()
+        if (currency === 'USD') {
+          for (const [field,[key,type]] of Object.entries(aggregateTypes)) {
+            const tag = 'variant:pricekey:' + key
+            if (prices[field] > 0 && !variants.some(v => v.tags.includes(tag))) {
+              available.push({...aggregateQuote(prices, field, currency),
+                tags:[tag,'variant:type:' + type]})
+            }
+          }
+        }
+        const relevant = available.filter(printing)
+        const first = (relevant.length ? relevant : available)
+          .filter(v => v.tags.some(tag => /1st-edition|first-edition|firstedition/.test(tag)))
+        if (first.length) candidates = first
+      }
+    }
+    const {baseline} = prices
+    if (baseline && !candidates.length) {
+      // A scalar or aggregate has no product for mergeProducts to retain.
+      // Keep its value and source before considering an unrelated live minimum.
+      if (typeof constant === 'number') return {price:constant / 100}
+      if (!baseline.products[currency].length) {
+        const saved = aggregateEstimate(entry, baseline, currency)
+        if (saved) return saved
+      }
+    } else if (baseline) {
+      // A cheaper newly supplied foil must not displace an omitted ordinary printing.
+      const original = detailedQuote(entry, baseline, currency)
+      if (candidates.includes(original)) return original
+    }
+    const pool = candidates.length ? candidates : variants
+    return pool.reduce((best, v) => v.price < best.price ? v : best)
+  }
+
+  // TCGdexPriceFetcher.resolveBestVariantFromCache uses the Cardmarket
+  // market quote for all printings when there are no detailed products.
+  // The catalog's priceKeys describes these sparse fields in cents.
+  function aggregateEstimate(entry, prices, currency) {
+    const holo = /^holo$/i.test(entry.printingType.trim())
+    const reverse = /rev/i.test(entry.printingType)
+    let keys
+    if (currency === 'EUR') keys = 'ate'
+    else if (entry.isFirstEdition) keys = holo ? 'Fflhrnum' : 'fFunrlmh'
+    else keys = reverse ? 'rhlnumfF' : holo ? 'lhrnumfF' : 'unlhrfmF'
+    for (const key of keys) {
+      if (prices[key] > 0) return aggregateQuote(prices, key, currency)
+    }
+    return null
+  }
+
+  function priceQuote(entry, prices, currency) {
+    return detailedQuote(entry, prices, currency) ?? aggregateEstimate(entry, prices, currency)
+  }
+
+  function unitPrice(entry, prices, currency) {
+    return priceQuote(entry, prices, currency)?.price ?? null
+  }
+
+  // Normalize TCGdex responses once per identity. Keep detailed product dates
+  // with their quotes so the inspector can show the selected market's timestamp.
+  const usdMetrics = ['marketPrice','market','avg','trend','midPrice','mid',
+    'lowPrice','low','highPrice','high','directLowPrice','directLow']
+  const eurMetrics = ['avg','trend','avg30','avg7','avg1','low']
+  const usdOrder = ['1st-edition-holofoil','1st-edition','unlimited-holofoil',
+    'holofoil','reverse-holofoil','reverse','normal','unlimited']
+  const productKeys = {
+    reverse:['reverse-holofoil','reverse','holofoil','normal','unlimited'],
+    holo:['holofoil','unlimited-holofoil','reverse-holofoil','reverse','normal'],
+    normal:['normal','unlimited','holofoil','reverse-holofoil','reverse'],
+    other:['normal','holofoil','reverse-holofoil','reverse','unlimited','unlimited-holofoil']
+  }
+  const usdFields = new Map(Object.entries(aggregateTypes).map(([field,[key]]) => [key,field]))
+  usdFields.set('reverse','r').set('market','m').set('holo','h')
+    .set('firstedition','f').set('firsteditionholofoil','F')
+
+  function metric(source, keys) {
+    for (const key of keys) {
+      const raw = source?.[key]
+      const value = typeof raw === 'string' ? Number(raw) : raw
+      if (Number.isFinite(value) && value > 0 && value < Number.MAX_SAFE_INTEGER / 100) return value
+    }
+    return null
+  }
+
+  function updatedDate(source) {
+    const stamp = source?.updated || source?.updatedAt
+    return typeof stamp === 'string' ? stamp.match(/^\d{4}-\d{2}-\d{2}(?=T|\s|$)/)?.[0] : undefined
+  }
+
+  function tcgPlayerQuotes(source) {
+    const quotes = new Map()
+    if (!source || (source.unit && source.unit !== 'USD')) return quotes
+    for (const [name, data] of Object.entries(source)) {
+      if (!data || typeof data !== 'object' || ['url','unit','updated','updatedAt'].includes(name)) continue
+      const price = metric(data, usdMetrics)
+      if (price) quotes.set(name.toLowerCase(), {price, product:data.productId ?? data.idProduct})
+    }
+    return quotes
+  }
+
+  function cardmarketPrice(source, type) {
+    if (!source || (source.unit && source.unit !== 'EUR')) return null
+    if (type == null) return metric(source, eurMetrics)
+    return metric(source, eurMetrics.flatMap(key =>
+      type === 'holo' ? [key + '-holo',key] : [key,key + '-holo']))
+  }
+
+  const tagPart = value => String(value).trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')
+  function productTags(detail) {
+    const tags = []
+    for (const [attribute, raw] of Object.entries(detail)) {
+      if (attribute === 'pricing' || attribute === 'variantId') continue
+      const key = tagPart(attribute)
+      for (const item of Array.isArray(raw) ? raw : [raw]) {
+        if (!key || item == null || typeof item === 'object' || !String(item).trim()) continue
+        const value = tagPart(item)
+        if (key !== 'size' || value !== 'standard') tags.push('variant:' + key + ':' + value)
+      }
+    }
+    return tags
+  }
+
+  function livePrices(data) {
+    const usd = data.pricing?.tcgplayer
+    const eur = data.pricing?.cardmarket
+    const updated = {USD:updatedDate(usd), EUR:updatedDate(eur)}
+    const products = {USD:[], EUR:[]}
+    const prices = {updated, products}
+    const aggregate = tcgPlayerQuotes(usd)
+    // Kotlin falls back to the first normalized market when none of the
+    // preferred keys exists, including new marketplace-specific printings.
+    const ordered = [...usdOrder,...[...aggregate.keys()].sort()]
+    for (const key of ordered) {
+      const field = usdFields.get(key)
+      if (field && aggregate.has(key)) prices[field] ??= aggregate.get(key).price * 100
+    }
+    if (aggregate.size && ![...aggregate.keys()].some(key => usdFields.has(key))) {
+      prices.m = aggregate.get(ordered.find(key => aggregate.has(key))).price * 100
+    }
+    const market = cardmarketPrice(eur)
+    if (market) prices.a = market * 100
+
+    const details = data.variants_detailed
+    if (!Array.isArray(details)) return prices
+    for (const detail of details) {
+      if (!detail?.pricing) continue
+      const type = String(detail.type || '').toLowerCase()
+      const tags = productTags(detail)
+      const first = tags.some(tag => /^variant:stamp:(1st-edition|first-edition|firstedition)$/.test(tag))
+      const tcg = detail.pricing.tcgplayer
+      const quotes = tcgPlayerQuotes(tcg)
+      // A stamped and an unlimited product may share the same pricing object.
+      // Only a matching edition key can supply the stamped product's price.
+      const keys = first
+        ? (type === 'holo' ? ['1st-edition-holofoil','firsteditionholofoil'] : ['1st-edition','firstedition'])
+        : [...(own(productKeys,type) || productKeys.other),...usdOrder,...[...quotes.keys()].sort()]
+      const key = keys.find(k => quotes.has(k))
+      if (key) {
+        const {price,product} = quotes.get(key)
+        const attributes = [...tags,'variant:pricekey:' + tagPart(key)]
+        if (product != null) attributes.push('variant:product:' + tagPart(product))
+        products.USD.push({price, tags:attributes, live:true, updated:updatedDate(tcg) || updated.USD})
+      }
+      const cm = detail.pricing.cardmarket
+      const price = cardmarketPrice(cm,type)
+      if (price) {
+        const attributes = tags.slice()
+        if (cm.idProduct != null) attributes.push('variant:product:' + tagPart(cm.idProduct))
+        products.EUR.push({price, tags:attributes, live:true, updated:updatedDate(cm) || updated.EUR})
+      }
+    }
+    return prices
+  }
+
+  const condition = row => !row.isGraded ? row.rawCondition || '' :
+    row.gradeScoreTenths == null ? 'Graded' : 'Graded ' + (row.gradeScoreTenths / 10).toFixed(1)
+  const normalize = value => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  const total = rows => rows.reduce((sum, row) => sum + row.quantity, 0)
+  const countLabel = n => n.toLocaleString('en-US') + (n === 1 ? ' card' : ' cards')
+  const numeric = new Intl.Collator('en', {numeric:true, sensitivity:'base'}).compare
+  const byName = (a, b) => numeric(a.card.name, b.card.name) || numeric(b.card.date, a.card.date) ||
+    (a.card === b.card ? 0 : numeric(a.cardId, b.cardId))
+  const filters = [
+    () => true, r => /rev|holo/i.test(r.printingType) && !/non.?holo/i.test(r.printingType),
+    r => r.isFirstEdition, r => r.isGraded, r => r.lang !== 'en'
+  ]
+
+  // A dictionary ID is transmitted once but can be referenced by thousands
+  // of physical rows. Reject excessive expansion before building any indices.
+  const MAX_ROW_CHARS = 8 * 1024 * 1024
+  const MAX_CSV_BYTES = 8 * 1024 * 1024
+  function checkExpandedText(entries) {
+    let remaining = MAX_ROW_CHARS
+    for (const entry of entries) {
+      remaining -= entry.cardId.length + entry.printingType.length + (entry.rawCondition?.length || 0)
+      for (const tag of entry.variantTags) remaining -= tag.length + 1
+      if (remaining < 0) {
+        throw new RangeError('Binder exceeds the 8,388,608-character row limit. Share it in smaller binders.')
+      }
+    }
+  }
+
+  function indexIdentity(card) {
+    card.search = normalize([card.cardId, card.name, card.setName, card.number, '#' + card.number].join(' '))
+  }
+
+  function cardIdentity(cardId, db) {
+    const row = own(db.cards, cardId)
+    const [name, number, setId, type, , , prices] = row || ['Unknown Card', '', '', -1,,,{}]
+    const [setName, date, printed] = own(db.sets, setId) || ['Unknown set', '', null]
+    const card = {
+      cardId, name, number:String(number ?? ''), setId, setName, date:date || '', printed, type,
+      prices, missing:!row, resolved:!!row, small:row && catalogImage(row,4,db), large:row && catalogImage(row,5,db),
+      shortId:cardId.length > 160 ? cardId.slice(0,157) + '…' : cardId
+    }
+    indexIdentity(card)
+    return card
+  }
+
+  function physicalRow(entry, card) {
+    const tags = [...new Set(entry.variantTags.join(',').toLowerCase().split(',')
+      .map(tag => tag.trim().replace(/\s+/g, ' ')).filter(Boolean))]
+    const language = tags.find(t => t.startsWith('variant:language:'))?.slice('variant:language:'.length).trim()
+    const lang = languages.has(language) ? language : 'en'
+    const search = normalize([entry.printingType, /rev/i.test(entry.printingType) ? 'reverse' : '',
+      condition(entry), entry.rawCondition, lang, languages.get(lang),
+      entry.isFirstEdition ? '1st edition first' : '', ...entry.variantTags].join(' '))
+    return {...entry, card, lang, tags, search}
+  }
+
+  function buildRows(entries, catalogData) {
+    const identities = new Map()
+    const items = entries.map(entry => {
+      const id = entry.cardId
+      if (!identities.has(id)) identities.set(id, cardIdentity(id, catalogData))
+      return physicalRow(entry, identities.get(id))
+    })
+    return {items, identities}
+  }
+
+  const ignore = new Set(('and the of team rocket trainer pokemon ex gx v vmax vstar lv break prime star ' +
+    'radiant shining dark light mega alolan galarian hisuian paldean').split(' '))
+  function pokemonKey(rows) {
+    const counts = new Map(), tokens = new Map()
+    for (const row of rows) {
+      if (row.card.type !== 0) continue
+      const name = row.card.name.trim().toLowerCase().replace(/’/g, "'")
+      const base = name.replace(/^.+?(?:'s|s')\s+/, '') || name
+      const words = [...new Set(base.split(/[^a-z0-9]+/).filter(w =>
+        w.length > 1 && /[a-z]/.test(w) && !ignore.has(w)))]
+      tokens.set(row, words)
+      for (const word of words) counts.set(word, (counts.get(word) || 0) + 1)
+    }
+    return row => {
+      if (row.card.type !== 0) return ({1:'Trainers',2:'Energy'})[row.card.type] || 'Unknown'
+      const word = tokens.get(row).sort((a,b) =>
+        counts.get(b) - counts.get(a) || b.length - a.length || numeric(b,a))[0] || row.card.name
+      return word.charAt(0).toUpperCase() + word.slice(1)
+    }
+  }
+
+  function groupCards(rows, sort) {
+    const groups = new Map()
+    const pokemon = sort === 'pokemon' && pokemonKey(rows)
+    for (const row of rows) {
+      const {setName, setId, name, date, type} = row.card
+      const title = sort === 'set' ? setName : sort === 'price' ? 'Market price' :
+        pokemon ? pokemon(row) : name.charAt(0).toUpperCase()
+      const key = sort === 'set' ? setId : title
+      if (!groups.has(key)) groups.set(key, {key, title, date, type, rows:[]})
+      groups.get(key).rows.push(row)
+    }
+    const sections = [...groups.values()]
+    const byNumber = r => Number(r.card.number.replace(/\D/g, '') || 9999)
+    for (const group of sections) {
+      group.rows.sort((a,b) => {
+        if (sort === 'set') return byNumber(a) - byNumber(b) || numeric(a.card.number,b.card.number) || byName(a,b)
+        if (sort === 'price') return (b.price || 0) - (a.price || 0) || byName(a,b)
+        return byName(a,b)
+      })
+    }
+    const rank = s => s.type < 0 ? 3 : s.type
+    return sections.sort((a,b) => {
+      if (sort === 'set') return numeric(b.date,a.date) || numeric(a.title,b.title)
+      return (pokemon && rank(a) - rank(b)) || numeric(a.title,b.title)
+    })
+  }
+
+  function csvCell(input) {
+    let value = String(input ?? '')
+    // Prevent a pasted card id or tag from becoming a spreadsheet formula.
+    if (/^[\s\u0000-\u001f]*[=+\-@＝＋－＠]/u.test(value)) value = "'" + value
+    return '"' + value.replace(/"/g, '""') + '"'
+  }
+
+  const $ = id => document.getElementById(id)
+  function element(tag, className, label) {
+    const node = document.createElement(tag)
+    if (className) node.className = className
+    if (label != null) node.textContent = label
+    return node
+  }
+  function icon(name) {
+    const ns = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(ns,'svg')
+    const use = document.createElementNS(ns,'use')
+    use.setAttribute('href','#' + name)
+    svg.setAttribute('aria-hidden','true')
+    svg.append(use)
+    return svg
+  }
+
+  const sources = document.currentScript.dataset
+  const catalogURL = new URL(sources.catalog, document.currentScript.src)
+  let db, loading, upgrade
+  const CHECKED = 'miror.sigil.checkedCatalog.v2'
+  const CHECK_TTL = 15 * 60 * 1000
+  const CHECK_DELAYS = [0, 2000, 10000]
+  let checked
+  try { checked = JSON.parse(sessionStorage.getItem(CHECKED)) } catch { /* Tab memory only. */ }
+
+  // A fresh result for a newer in-memory version cannot cover an older Pages reload.
+  function recentlyChecked() {
+    const age = Date.now() - checked?.time
+    return checked?.version === db.contentVersion && age >= 0 && age < CHECK_TTL
+  }
+
+  // Share in-flight downloads across switches. A failed check gives no evidence
+  // of freshness, even if a previous check for the same version succeeded.
+  function checkForUpgrade() {
+    if (!upgrade) {
+      upgrade = newerCatalog().then(valid => {
+        checked = valid ? {version:db.contentVersion, time:Date.now()} : null
+        try {
+          if (checked) sessionStorage.setItem(CHECKED, JSON.stringify(checked))
+          else sessionStorage.removeItem(CHECKED)
+        } catch { /* Tab memory only. */ }
+        return valid
+      }).finally(() => { upgrade = null })
+    }
+    return upgrade
+  }
+
+  function scheduleCheck(view, attempt) {
+    if (view.signal.aborted || attempt >= CHECK_DELAYS.length) return
+    if (view.catalog === db && recentlyChecked()) return
+    const timer = setTimeout(() => checkAfterRender(view, attempt), CHECK_DELAYS[attempt])
+    view.signal.addEventListener('abort', () => clearTimeout(timer), {once:true})
+  }
+
+  // Native shares can carry catalogAssetVersion = 0. Render first, then
+  // refresh all variants in place without replacing the user's filters or tab.
+  async function checkAfterRender(view, attempt) {
+    if (view.signal.aborted) return
+    if (!recentlyChecked() && !await checkForUpgrade()) {
+      scheduleCheck(view, attempt + 1)
+      return
+    }
+    if (view.signal.aborted || view.catalog === db) return
+    for (const card of view.identities.values()) {
+      if (!own(db.cards, card.cardId)) continue
+      Object.assign(card, cardIdentity(card.cardId,db))
+      if (card.merged) card.merged = mergePrices(card.prices, card.merged.fresh)
+    }
+    view.catalog = db
+    refreshMetadata()
+  }
+
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  const validAmount = amount => Number.isFinite(amount) && amount > 0
+  const printingNames = new Set(['normal','standard','holo','holofoil','reverse',
+    'reverse-holo','reverse-holofoil','metal','lenticular'])
+
+  function validProductTag(tag) {
+    if (typeof tag !== 'string' || !/^variant:[a-z0-9-]+:[a-z0-9-]+$/.test(tag)) return false
+    const [, attribute, value] = tag.split(':')
+    if (attribute === 'type') return printingNames.has(value)
+    if (attribute === 'pricekey') return usdFields.has(value)
+    return true
+  }
+
+  function validDetailedProducts(products) {
+    if (!record(products)) return false
+    const currencies = Object.keys(products)
+    return currencies.length > 0 && currencies.every(currency => {
+      if (currency !== 'USD' && currency !== 'EUR') return false
+      const quotes = products[currency]
+      return Array.isArray(quotes) && quotes.length > 0 && quotes.every(quote =>
+        Array.isArray(quote) && quote.length > 1 && validAmount(quote[0]) &&
+        quote.slice(1).every(validProductTag))
+    })
+  }
+
+  function validCompactProducts(products) {
+    // [USD, EUR]. Each side holds null, constant cents or a product ID
+    // followed by [cents, printing, USD price key] or [cents, printing].
+    return Array.isArray(products) && products.length === 2 && products.some(p => p !== null) &&
+      products.every((product, index) => {
+        if (product === null || validAmount(product)) return true
+        if (!Array.isArray(product) || product.length < 2 || typeof product[0] !== 'string') return false
+        return product.slice(1).every(row =>
+          Array.isArray(row) && row.length === (index === 0 ? 3 : 2) &&
+          validAmount(row[0]) && ['n','h','r'].includes(row[1]) &&
+          (index === 1 || (typeof row[2] === 'string' && !!own(aggregateTypes, row[2]))))
+      })
+  }
+
+  function validPriceData(prices) {
+    if (!record(prices) || ('d' in prices && 'p' in prices)) return false
+    return Object.keys(prices).every(key => {
+      if (key === 'd') return validDetailedProducts(prices.d)
+      if (key === 'p') return validCompactProducts(prices.p)
+      return (own(aggregateTypes, key) || /^[maAtTeE]$/.test(key)) && validAmount(prices[key])
+    })
+  }
+
+  function validCatalog(next) {
+    const string = value => typeof value === 'string'
+    if (!Number.isSafeInteger(next?.contentVersion) || next.contentVersion < db.contentVersion ||
+        !record(next.cards) || !record(next.sets) || !record(next.setIdMap) ||
+        !Array.isArray(next.imagePrefixes)) return false
+    const image = value => string(value) ||
+      (Number.isInteger(value) && value >= 0 && value < next.imagePrefixes.length)
+    const cards = Object.values(next.cards)
+    return cards.length > 0 &&
+      next.imagePrefixes.every(p => Array.isArray(p) && string(p[0]) &&
+        Number.isInteger(p[1]) && p[1] >= 0 && p[1] <= 32 && string(p[2])) &&
+      Object.values(next.sets).every(s => Array.isArray(s) && string(s[0]) && string(s[1])) &&
+      Object.values(next.setIdMap).every(string) &&
+      cards.every(c => Array.isArray(c) && string(c[0]) && string(c[1]) && string(c[2]) &&
+        Number.isInteger(c[3]) && image(c[4]) && image(c[5]) && validPriceData(c[6]))
+  }
+
+  async function newerCatalog() {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 6000)
+    try {
+      const response = await fetch(sources.upgrade, {signal:controller.signal, cache:'no-cache', credentials:'omit'})
+      if (!response.ok) return false
+      const next = await response.json()
+      if (!validCatalog(next)) return false
+      if (next.contentVersion === db.contentVersion) return true
+      // Preserve older IDs with their original image URLs, never their prefix indices.
+      for (const [id, row] of Object.entries(db.cards)) {
+        if (!own(next.cards,id)) {
+          const copy = row.slice()
+          copy[4] = catalogImage(row,4,db)
+          copy[5] = catalogImage(row,5,db)
+          Object.defineProperty(next.cards,id,{value:copy, enumerable:true})
+        }
+      }
+      next.sets = {...db.sets,...next.sets}
+      next.setIdMap = {...db.setIdMap,...next.setIdMap}
+      db = {...db,...next}
+      return true
+    } catch {
+      // Keep the working Pages copy and resolve individual gaps via TCGdex.
+      return false
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function catalog() {
+    if (db) return db
+    if (!loading) loading = fetch(catalogURL).then(response => {
+      if (!response.ok) throw Error('catalog')
+      return response.json()
+    })
+    try {
+      db = await loading
+      return db
+    } catch {
+      loading = null
+      throw Error('Could not load the card catalog. Check your connection and try again.')
+    }
+  }
+
+  function imageBase(value) {
+    if (typeof value !== 'string') return null
+    const path = value.trim().replace(/\/+$/, '')
+    if (!/^https:\/\/assets\.tcgdex\.net\//.test(path)) return null
+    const last = path.lastIndexOf('/')
+    return path.slice(last + 1).includes('.') ? path.slice(0,last) : path
+  }
+
+  // Cache the promise itself, including unavailable results. Each inspector
+  // visit shares a single English request for the lifetime of this page.
+  const priceRequests = new Map()
+  async function fetchPrices(id) {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 6000)
+    try {
+      const remote = priceRemoteId(id, db.setIdMap)
+      if (!remote || remote === '.' || remote === '..' || remote.length > 512) return null
+      const url = 'https://api.tcgdex.net/v2/en/cards/' + encodeURIComponent(remote)
+      const response = await fetch(url, {signal:controller.signal, credentials:'omit', cache:'no-store'})
+      if (!response.ok) return null
+      const data = await response.json()
+      if (data.id != null && String(data.id).toLowerCase() !== remote.toLowerCase()) return null
+      return {prices:livePrices(data), art:imageBase(data.image)}
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  const live = new Map()
+  const waiting = []
+  let running = 0
+  // Limit metadata and localized art requests together. Hand off a slot
+  // directly to the next waiter so an arriving request cannot take it twice.
+  async function lookup(cardId, lang, signal) {
+    if (running >= 6) await new Promise(resolve => waiting.push(resolve))
+    else running++
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    signal?.addEventListener('abort', abort, {once:true})
+    const timeout = setTimeout(abort, 20000)
+    try {
+      if (signal?.aborted) return null
+      for (const remote of candidateRemoteCardIds(cardId, db.setIdMap)) {
+        if (!remote || remote === '.' || remote === '..' || remote.length > 512) continue
+        const url = 'https://api.tcgdex.net/v2/' + lang + '/cards/' + encodeURIComponent(remote)
+        const response = await fetch(url, {signal:controller.signal, credentials:'omit'})
+        if (response.status === 404) continue
+        if (!response.ok) break
+        const data = await response.json()
+        if (data.id != null && String(data.id).toLowerCase() !== remote.toLowerCase()) continue
+        const art = imageBase(data.image)
+        if (!art && lang !== 'en') continue
+        if (!art && !data.name) continue
+        return {art, data}
+      }
+    } catch {
+      // Offline, unavailable or rate-limited. Keep the bundled art or the ID tile.
+    } finally {
+      clearTimeout(timeout)
+      signal?.removeEventListener('abort', abort)
+      if (waiting.length) waiting.shift()()
+      else running--
+    }
+    return null
+  }
+
+  function cachedLookup(id, lang, view) {
+    if (id.length > 512 || view?.signal.aborted) return null
+    const key = lang + ':' + id
+    if (live.has(key)) return live.get(key)
+    // Never attach a new binder to a request owned by a closed binder.
+    if (view?.requests.has(key)) return view.requests.get(key)
+    const request = lookup(id, lang, view?.signal).then(result => {
+      view?.requests.delete(key)
+      if (result && !view?.signal.aborted) {
+        live.set(key, result)
+        if (live.size > 1024) live.delete(live.keys().next().value)
+      }
+      return result
+    })
+    view?.requests.set(key, request)
+    return request
+  }
+
+  function applyLiveMetadata(card, {art, data}) {
+    const text = value => typeof value === 'string' ? value.trim().slice(0,256) : ''
+    const name = text(data.name)
+    // The English metadata lookup already returned this card's price data.
+    // Keep it separate from the baseline until the card is inspected.
+    card.metadataPrices = livePrices(data)
+    if (card.inspected) applyPrices(card, card.metadataPrices)
+    if (art) {
+      card.small = art + '/low.webp'
+      card.large = art + '/high.webp'
+    }
+    if (name) {
+      card.name = name
+      card.number = text(data.localId) || card.number
+      // Group live and bundled variants under the same local set. A mapped
+      // TCGdex ID (e.g. sv08.5) is a lookup key, not the binder's set ID.
+      const localId = card.cardId.split('-', 1)[0]
+      const remoteId = text(data.set?.id)
+      const setName = text(data.set?.name)
+      const mapped = own(db.setIdMap, localId)
+      const useLocal = own(db.sets, localId) ||
+        (remoteId && mapped?.toLowerCase() === remoteId.toLowerCase())
+      card.setId = useLocal ? localId : remoteId || setName
+      const set = own(db.sets, card.setId)
+      card.setName = set?.[0] || setName || card.setName
+      card.date = set?.[1] || text(data.set?.releaseDate)
+      card.printed = set?.[2] ?? null
+      card.type = db.supertypes?.indexOf(data.category) ?? -1
+      card.resolved = true
+      indexIdentity(card)
+    }
+  }
+
+  // One iterator per active binder, independent of grid paging and visibility.
+  // Every physical variant references the same card object.
+  async function resolveUnknowns(view) {
+    const unknown = [...view.identities.values()].filter(card => card.missing)
+    if (!unknown.length) return
+    const queue = unknown.values()
+    let timer
+    function flush() {
+      timer = null
+      if (!view.signal.aborted) refreshMetadata()
+    }
+    async function worker() {
+      for (const card of queue) {
+        if (view.signal.aborted) return
+        const result = await cachedLookup(card.cardId, 'en', view)
+        if (!view.signal.aborted && card.missing && result) {
+          applyLiveMetadata(card, result)
+          timer ??= setTimeout(flush, 200)
+        }
+      }
+    }
+    await Promise.all(Array.from({length:Math.min(4,unknown.length)}, worker))
+    if (timer != null) {
+      clearTimeout(timer)
+      flush()
+    }
+  }
+
+  // Only images and localized art are lazy. Metadata is resolved above.
+  const pending = new WeakMap()
+  const images = typeof IntersectionObserver !== 'undefined' && new IntersectionObserver(records => {
+    for (const record of records) {
+      if (!record.isIntersecting) continue
+      images.unobserve(record.target)
+      if (record.target.isConnected) pending.get(record.target)?.()
+      pending.delete(record.target)
+    }
+  }, {rootMargin:'500px'})
+
+  function artwork({card, lang}, high = false, eager = false) {
+    const view = currentView
+    const frame = element('span','art')
+    const fallback = element('span','fallback')
+    const name = element('strong','',card.name)
+    fallback.append(icon('binder'),name,element('span','',card.shortId))
+    frame.append(fallback)
+    const image = element('img')
+    image.alt = ''
+    image.decoding = 'async'
+    let retry
+    image.onload = () => { fallback.hidden = true }
+    image.onerror = () => {
+      fallback.hidden = false
+      if (retry) {
+        image.src = retry
+        retry = null
+      } else image.remove()
+    }
+    function show(src, backup) {
+      if (!src) return
+      retry = backup && backup !== src ? backup : null
+      fallback.after(image)
+      image.src = src
+    }
+    async function start() {
+      if (!frame.isConnected || view?.signal.aborted) return
+      const english = high ? card.large || card.small : card.small
+      // Missing English artwork can arrive with an inspector request. Never
+      // start an English card lookup just because a tile became visible.
+      if (lang === 'en') return show(english)
+      const local = await cachedLookup(card.cardId, lang, view)
+      if (!frame.isConnected || view?.signal.aborted) return
+      if (local?.art) return show(local.art + (high ? '/high.webp' : '/low.webp'), english)
+      show(english)
+    }
+    if (images && !eager && !high) {
+      pending.set(frame,start)
+      images.observe(frame)
+    } else queueMicrotask(start)
+    return frame
+  }
+
+  const STORAGE = 'miror.sigil.binders.v1'
+  let currentView = null
+  let binders = [], active = null, serial = 0
+  let rows = [], visible = [], groups = [], pages = []
+  let filter = 0, currency = 'USD', selected = null
+  let toastTimeout, installTimeout
+  const money = {
+    USD:new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}),
+    EUR:new Intl.NumberFormat('en-US',{style:'currency',currency:'EUR'})
+  }
+  const format = value => value == null ? 'Unpriced' : money[currency].format(value)
+  const source = () => currency === 'USD' ? 'TCGplayer' : 'Cardmarket'
+  const small = matchMedia('(max-width: 739px)')
+  const inspector = $('inspector')
+  const collapsed = new Set()
+
+  function notify(message) {
+    clearTimeout(toastTimeout)
+    $('toast').textContent = message
+    $('toast').hidden = false
+    toastTimeout = setTimeout(() => { $('toast').hidden = true }, 3800)
+  }
+
+  function persist() {
+    try {
+      sessionStorage.setItem(STORAGE, JSON.stringify({binders, current:active?.id, serial}))
+    } catch {
+      notify('Session storage unavailable. Keep this page open to switch binders.')
+    }
+    try {
+      history.replaceState(null,'', '/s/' + (active ? '#' + active.code : ''))
+    } catch {
+      notify('Use Copy Link to share this binder.')
+    }
+  }
+
+  function drawTabs() {
+    const nav = $('tabs')
+    nav.replaceChildren()
+    for (const binder of binders) {
+      const tab = element('div',binder === active ? 'tab active' : 'tab')
+      const title = 'Binder ' + binder.id
+      const select = element('button','',title + ' · ' + countLabel(binder.count))
+      select.setAttribute('aria-current', String(binder === active))
+      select.onclick = () => { if (binder !== active) openCode(binder.code) }
+      const close = element('button','circle')
+      close.setAttribute('aria-label','Close ' + title)
+      close.append(icon('cross'))
+      close.onclick = () => removeBinder(binder)
+      tab.append(select,close)
+      nav.append(tab)
+    }
+    const add = element('button','plain','+ Load Code')
+    add.onclick = showLoader
+    nav.append(add)
+    nav.querySelector('.active')?.scrollIntoView({block:'nearest',inline:'nearest'})
+  }
+
+  function showLoader() {
+    $('loadError').textContent = ''
+    if (active) {
+      $('sheetForm').append($('loader'))
+      $('sheet').showModal()
+    }
+    $('code').focus()
+  }
+
+  function showWelcome() {
+    currentView?.controller.abort()
+    currentView = null
+    active = null
+    rows = visible = pages = groups = []
+    hideInspector()
+    if (images) images.disconnect()
+    $('homeForm').append($('loader'))
+    $('welcome').hidden = $('getApp').hidden = false
+    $('collection').hidden = $('add').hidden = true
+    tiles.clear()
+    $('sections').replaceChildren()
+    $('tabs').replaceChildren()
+    $('openApp').removeAttribute('href')
+    window.scrollTo(0,0)
+  }
+
+  function removeBinder(binder) {
+    const index = binders.indexOf(binder)
+    if (index < 0) return
+    // A tab can close during decode or an awaited catalog update. Never
+    // let that completion re-add a deleted binder or change the selection.
+    operation++
+    setLoading(false)
+    const current = binder === active
+    binders.splice(index, 1)
+    if (current) showWelcome()
+    persist()
+    if (current && binders.length) openCode(binders[Math.min(index,binders.length-1)].code)
+    else drawTabs()
+  }
+
+  let operation = 0
+  function setLoading(busy) {
+    $('sample').disabled = $('submit').disabled = busy
+    $('submit').firstChild.textContent = busy ? 'Loading… ' : 'Load Sigil '
+  }
+
+  function updateStats() {
+    const sets = new Set(rows.map(r => r.card.setId).filter(Boolean)).size
+    $('stats').textContent = countLabel(active.count) + ' · ' + sets + (sets === 1 ? ' set' : ' sets')
+    const missing = total(rows.filter(row => row.card.missing))
+    $('missing').textContent = missing.toLocaleString('en-US') + ' not in web catalog yet'
+    $('missing').hidden = !missing
+  }
+
+  function refreshMetadata() {
+    const loaded = tiles.size
+    const scroll = inspector.scrollTop
+    updateStats()
+    refresh()
+    while (tiles.size < loaded && !more.hidden) appendBatch()
+    if (selected) inspector.scrollTop = scroll
+  }
+
+  async function openCode(input) {
+    const token = ++operation
+    $('loadError').textContent = ''
+    setLoading(true)
+    try {
+      const [decoded] = await Promise.all([MirorSigil.decodeShare(input), catalog()])
+      if (token !== operation) return
+      checkExpandedText(decoded.entries)
+      const checkNow = decoded.metadata.catalogAssetVersion > db.contentVersion ||
+        decoded.entries.some(entry => !own(db.cards, entry.cardId))
+      if (checkNow) await checkForUpgrade()
+      if (token !== operation) return
+      const code = decoded.sigilCode
+      const catalogData = db
+      const {items, identities} = buildRows(decoded.entries, catalogData)
+      let binder = binders.find(item => item.code === code)
+      if (!binder) {
+        binder = {code,id:++serial,count:total(items)}
+        binders.push(binder)
+      }
+      currentView?.controller.abort()
+      const controller = new AbortController()
+      const view = {controller, signal:controller.signal, identities, requests:new Map(), catalog:catalogData}
+      currentView = view
+      active = binder
+      rows = items
+      hideInspector()
+      if ($('sheet').open) $('sheet').close()
+      $('code').value = ''
+      $('welcome').hidden = $('getApp').hidden = true
+      $('collection').hidden = $('add').hidden = false
+      $('title').textContent = 'Binder ' + active.id
+      updateStats()
+      $('openApp').setAttribute('href','miror://s#' + code)
+      $('copyCode').lastChild.textContent = code.startsWith('MIROR-COMPAT-1:') ? 'Copy Code' : 'Copy Sigil'
+      drawTabs()
+      $('sortBy').value = 'set'
+      resetFilters()
+      persist()
+      window.scrollTo(0,0)
+      resolveUnknowns(view)
+      requestAnimationFrame(() => scheduleCheck(view, checkNow ? 1 : 0))
+    } catch (error) {
+      if (token !== operation) return
+      if (active && !$('sheet').open) showLoader()
+      const reason = (error.message || 'Invalid code').replace(/[.!]+$/, '')
+      $('loadError').textContent = reason.slice(0,200) +
+        (error instanceof RangeError ? '.' : '. Check the complete Sigil or share link.')
+      $('code').focus()
+    } finally {
+      if (token === operation) setLoading(false)
+    }
+  }
+
+  function resetFilters() {
+    $('search').value = ''
+    filter = 0
+    collapsed.clear()
+    refresh()
+  }
+
+  function caption(tile, row) {
+    const {name, number, shortId} = row.card
+    tile.querySelector('strong.name').textContent = name
+    tile.querySelector('small').textContent =
+      (number ? '#' + number : shortId) + ' · ' + format(row.price)
+    tile.setAttribute('aria-label', [name,shortId,condition(row),row.printingType,
+      row.isFirstEdition ? '1st Edition' : '',languages.get(row.lang),countLabel(row.quantity)].filter(Boolean).join(', '))
+  }
+
+  const priceSource = row => row.quote?.live ? 'Live TCGdex' : 'Catalog baseline'
+  const priceDate = row => row.quote?.updated || ''
+  function setPrice(row) {
+    row.quote = row.card.merged && priceQuote(row, row.card.merged, currency)
+    row.price = row.quote?.price ?? unitPrice(row, row.card.prices, currency)
+  }
+
+  // Patch prices in place. Rebuilding the grid here would reset paging,
+  // move a price-sorted selection and steal focus from inspector controls.
+  function applyPrices(card, prices) {
+    card.merged = mergePrices(card.prices, prices)
+    for (const row of rows) {
+      if (row.card !== card) continue
+      setPrice(row)
+      const tile = tiles.get(row)
+      if (tile) caption(tile, row)
+    }
+    updateValue()
+    if (selected?.card === card) renderQuote(selected)
+  }
+
+  async function inspectPrices(card, view) {
+    if (card.inspected) return
+    card.inspected = true
+    if (card.missing) {
+      // If still pending, applyLiveMetadata will finish the update.
+      if (card.metadataPrices) applyPrices(card, card.metadataPrices)
+      return
+    }
+    const id = card.cardId
+    if (!priceRequests.has(id)) priceRequests.set(id, fetchPrices(id))
+    const result = await priceRequests.get(id)
+    if (!result || view.signal.aborted || view !== currentView) return
+    if (result.art && (!card.small || !card.large)) {
+      card.small ||= result.art + '/low.webp'
+      card.large ||= result.art + '/high.webp'
+      for (const [row,tile] of tiles) {
+        if (row.card === card && !tile.querySelector('img')) tile.querySelector('.art').replaceWith(tileArtwork(row))
+      }
+      if (selected?.card === card && !$('detail').querySelector('img')) {
+        $('detail').querySelector('.art').replaceWith(artwork(selected,true))
+      }
+    }
+    applyPrices(card, result.prices)
+  }
+
+  function tileArtwork(row) {
+    const art = artwork(row)
+    if (row.isFirstEdition) art.append(element('span','badge first','1st'))
+    const labels = element('span','labels')
+    if (row.lang !== 'en') labels.append(element('span','badge',row.lang.toUpperCase()))
+    if (condition(row)) labels.append(element('span','badge',condition(row)))
+    art.append(labels)
+    if (row.quantity > 1) art.append(element('span','badge quantity','x' + row.quantity))
+    return art
+  }
+
+  const tiles = new Map()
+  function makeTile(row) {
+    const tile = element('button','tile')
+    tile.append(tileArtwork(row),element('strong','name'),element('small'))
+    caption(tile,row)
+    tile.onclick = () => {
+      inspect(row)
+      // Show the complete right pane even when the first row is below the toolbar.
+      if (!small.matches) {
+        const top = inspector.getBoundingClientRect().top
+        const header = document.querySelector('header').offsetHeight
+        if (top > header) window.scrollBy(0, top - header)
+        tile.scrollIntoView({block:'nearest'})
+      }
+    }
+    if (selected === row) tile.setAttribute('aria-current','true')
+    tiles.set(row,tile)
+    return tile
+  }
+
+  // Materialize in small batches. Searching, totals and CSV always use the whole result.
+  let groupIndex, rowIndex, grid
+  const more = $('more')
+  const nextBatch = typeof IntersectionObserver !== 'undefined' && new IntersectionObserver(records => {
+    if (records.some(r => r.isIntersecting) && !more.hidden) appendBatch()
+  }, {rootMargin:'600px'})
+  function appendBatch() {
+    if (nextBatch) nextBatch.unobserve(more)
+    let budget = 112
+    while (groupIndex < groups.length && budget > 0) {
+      const group = groups[groupIndex]
+      const folded = collapsed.has(group.key)
+      if (!rowIndex) {
+        const section = element('section','group')
+        const title = element('h2')
+        const toggle = element('button','row')
+        toggle.setAttribute('aria-expanded', String(!folded))
+        const year = $('sortBy').value === 'set' && group.date ? group.date.slice(0,4) + ' · ' : ''
+        const arrow = icon('down')
+        arrow.classList.add('push')
+        toggle.append(element('span','',group.title),element('span','meta','· ' + year + countLabel(total(group.rows))),arrow)
+        toggle.onclick = () => {
+          if (folded) collapsed.delete(group.key)
+          else collapsed.add(group.key)
+          const offset = toggle.getBoundingClientRect().top
+          const index = groups.indexOf(group)
+          drawGroups()
+          while ($('sections').children.length <= index && !more.hidden) appendBatch()
+          const replacement = $('sections').children[index]?.querySelector('button')
+          if (replacement) {
+            replacement.focus({preventScroll:true})
+            window.scrollBy(0,replacement.getBoundingClientRect().top - offset)
+          }
+        }
+        title.append(toggle)
+        section.append(title)
+        grid = element('div','grid')
+        if (!folded) section.append(grid)
+        $('sections').append(section)
+      }
+      if (!folded) {
+        while (rowIndex < group.rows.length && budget > 0) {
+          grid.append(makeTile(group.rows[rowIndex++]))
+          budget--
+        }
+        if (rowIndex < group.rows.length) break
+      }
+      rowIndex = 0
+      groupIndex++
+    }
+    more.hidden = groupIndex === groups.length
+    if (!more.hidden && nextBatch) nextBatch.observe(more)
+  }
+
+  function drawGroups() {
+    if (images) images.disconnect()
+    tiles.clear()
+    $('sections').replaceChildren()
+    rowIndex = groupIndex = 0
+    pages = groups.flatMap(group => collapsed.has(group.key) ? [] : group.rows)
+    $('collapse').hidden = !groups.length
+    $('collapse').textContent = pages.length ? 'Collapse All' : 'Expand All'
+    appendBatch()
+    if (selected && pages.includes(selected)) inspect(selected)
+    else hideInspector()
+  }
+
+  function refresh() {
+    const tokens = normalize($('search').value).trim().split(/\s+/)
+    Array.from($('filters').children).forEach((node,i) => node.setAttribute('aria-pressed',String(i === filter)))
+    const matched = rows.filter(row => filters[filter](row) &&
+      tokens.every(t => row.card.search.includes(t) || row.search.includes(t)))
+    for (const row of matched) setPrice(row)
+    groups = groupCards(matched,$('sortBy').value)
+    visible = groups.flatMap(group => group.rows)
+    $('count').textContent = !rows.length ? 'This binder is empty.' :
+      !visible.length ? 'No cards match.' : countLabel(total(visible)) + ' shown'
+    $('clear').hidden = !!visible.length || !rows.length
+    $('export').disabled = !visible.length
+    updateValue()
+    drawGroups()
+  }
+
+  function updateValue() {
+    const priced = visible.filter(row => row.price != null)
+    const estimate = priced.reduce((sum,row) => sum + row.price * row.quantity,0)
+    const unpriced = total(visible) - total(priced)
+    $('value').replaceChildren(element('span','','Est. Value: ' + (priced.length ? format(estimate) : 'Unavailable')),
+      element('small','',source() + (unpriced ? ' · ' + unpriced + ' unpriced' : '')))
+    $('valueBar').hidden = !visible.length
+  }
+
+  function hideInspector() {
+    tiles.get(selected)?.removeAttribute('aria-current')
+    selected = null
+    if (inspector.open) inspector.close()
+    $('detail').replaceChildren()
+  }
+
+  function renderQuote(row) {
+    const detail = $('detail')
+    detail.querySelector('.unitPrice').textContent = format(row.price)
+    if (row.quantity > 1) {
+      detail.querySelector('.rowTotal').textContent = format(row.price == null ? null : row.price * row.quantity)
+    }
+    const date = priceDate(row)
+    detail.querySelector('.quoteStatus').textContent = priceSource(row) + (date ? ' · Updated ' + date : '')
+  }
+
+  function inspect(row) {
+    const index = pages.indexOf(row)
+    if (index < 0) return
+    tiles.get(selected)?.removeAttribute('aria-current')
+    selected = row
+    tiles.get(row)?.setAttribute('aria-current','true')
+    $('position').textContent = (index + 1) + ' of ' + pages.length
+    $('previous').disabled = index === 0
+    $('next').disabled = index === pages.length - 1
+    const card = row.card
+    const title = element('h2','',card.name)
+    title.id = 'cardTitle'
+    const number = card.number ? '#' + card.number + (card.printed ? '/' + card.printed : '') : ''
+    const subtitle = [card.setName,number,row.cardId].filter(Boolean).join(' · ')
+    const fields = element('dl')
+    const details = [
+      ['Printing', (row.isFirstEdition ? '1st Edition · ' : '') + (row.printingType || 'Standard')],
+      ['Language', languages.get(row.lang)],
+      ['Condition', condition(row) || 'Unspecified'],
+      ['Quantity', row.quantity],
+      [source() + ' · each', '', 'unitPrice']
+    ]
+    if (row.isGraded && row.rawCondition) details.splice(3,0,['Raw condition',row.rawCondition])
+    if (row.quantity > 1) details.push(['Estimated total','','rowTotal'])
+    for (const [key,value, className] of details) {
+      const line = element('div')
+      line.append(element('dt','',key),element('dd',className,value))
+      fields.append(line)
+    }
+    const status = element('p','quoteStatus')
+    status.setAttribute('aria-live','polite')
+    const tags = element('div','tags')
+    for (const tag of row.variantTags) tags.append(element('span','',tag))
+    tags.hidden = !row.variantTags.length
+    const markets = element('div','markets')
+    for (const [label,url] of marketplaceLinks(card.resolved ? card :
+      {name:row.cardId,number:'',setName:''})) {
+      const link = element('a','pill',label)
+      link.append(icon('out'))
+      link.href = url
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer sponsored'
+      markets.append(link)
+    }
+    $('detail').replaceChildren(artwork(row,true),title,element('p','',subtitle),fields,status,tags,markets)
+    renderQuote(row)
+    inspectPrices(card, currentView)
+    if (!inspector.open) {
+      if (small.matches) inspector.showModal()
+      else inspector.show()
+    }
+    inspector.scrollTop = 0
+  }
+
+  function page(offset) {
+    const row = pages[pages.indexOf(selected) + offset]
+    if (!row) return
+    if (!tiles.has(row) && !more.hidden) appendBatch()
+    inspect(row)
+    if (!small.matches) tiles.get(row)?.scrollIntoView({block:'nearest'})
+  }
+
+  $('next').onclick = () => page(1)
+  $('previous').onclick = () => page(-1)
+  $('close').onclick = hideInspector
+  inspector.oncancel = event => { event.preventDefault(); hideInspector() }
+  small.addEventListener('change',() => {
+    if (!selected) return
+    inspector.close()
+    inspect(selected)
+  })
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') $('install').hidden = true
+    if (!selected || $('sheet').open || event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.target.matches('input,select,textarea')) return
+    if (event.key === 'Escape') hideInspector()
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      page(event.key === 'ArrowLeft' ? -1 : 1)
+    }
+  })
+  let start
+  inspector.addEventListener('touchstart',event => {
+    start = event.touches.length === 1 ? event.touches[0] : null
+  },{passive:true})
+  inspector.addEventListener('touchend',event => {
+    if (!start || !event.changedTouches.length) return
+    const dx = event.changedTouches[0].clientX - start.clientX
+    const dy = event.changedTouches[0].clientY - start.clientY
+    start = null
+    if (Math.abs(dx) > Math.max(54, Math.abs(dy) * 1.6)) page(dx < 0 ? 1 : -1)
+  },{passive:true})
+
+  function downloadCSV() {
+    const header = ['Card ID','Name','Number','Set ID','Set','Printing','1st Edition','Language',
+      'Condition','Graded','Grade','Variant tags','Quantity','Source','Currency','Market price','Estimated value',
+      'Metadata status','Price source','Price updated']
+    // Bound the actual escaped UTF-8, including quote doubling and repeated
+    // IDs, without joining the entire export into another large string.
+    const encoder = new TextEncoder()
+    const chunks = []
+    let chunk = '\ufeff' + header.map(csvCell).join(',')
+    let bytes = 0
+    function flush() {
+      const part = encoder.encode(chunk)
+      bytes += part.byteLength
+      if (bytes > MAX_CSV_BYTES) {
+        notify('CSV exceeds 8 MiB. Filter the binder and export fewer rows.')
+        return false
+      }
+      chunks.push(part)
+      chunk = ''
+      return true
+    }
+    for (const r of visible) {
+      const card = r.card
+      const status = !card.resolved ? 'Unresolved' : card.missing ? 'Live' : 'Catalog'
+      chunk += '\r\n' + [r.cardId,card.name,card.number,card.setId,card.setName,r.printingType,r.isFirstEdition,r.lang,
+        r.rawCondition,r.isGraded,r.gradeScoreTenths == null ? '' : (r.gradeScoreTenths/10).toFixed(1),
+        JSON.stringify(r.variantTags),r.quantity,source(),currency,r.price,
+        r.price == null ? '' : (r.quantity*r.price).toFixed(2),status,priceSource(r),priceDate(r)].map(csvCell).join(',')
+      if (chunk.length >= 65536 && !flush()) return
+    }
+    if (!flush()) return
+    const blob = new Blob(chunks,{type:'text/csv;charset=utf-8'})
+    const anchor = element('a')
+    anchor.href = URL.createObjectURL(blob)
+    anchor.download = 'Miror-Binder-' + active.id + '-' + currency + '.csv'
+    document.body.append(anchor)
+    anchor.click()
+    anchor.remove()
+    setTimeout(() => URL.revokeObjectURL(anchor.href),30000)
+  }
+
+  async function copy(value,label) {
+    try {
+      await navigator.clipboard.writeText(value)
+    } catch {
+      const area = element('textarea')
+      area.value = value
+      area.style.position = 'fixed'
+      area.style.top = '0'
+      document.body.append(area)
+      area.select()
+      let ok = false
+      try { ok = document.execCommand('copy') } catch { /* Offer manual copy below. */ }
+      area.remove()
+      if (!ok) {
+        window.prompt('Copy ' + label,value)
+        return
+      }
+    }
+    notify(label + ' copied')
+  }
+
+  $('getApp').onclick = () => { $('install').hidden = !$('install').hidden }
+  $('hideInstall').onclick = () => { $('install').hidden = true }
+  $('openApp').onclick = () => {
+    clearTimeout(installTimeout)
+    installTimeout = setTimeout(() => {
+      if (!document.hidden) $('install').hidden = false
+    }, 1400)
+  }
+  document.addEventListener('visibilitychange',() => {
+    if (document.hidden) clearTimeout(installTimeout)
+  })
+  $('copyLink').onclick = () => copy(MirorSigil.formatMirorShareLink(active.code),'Link')
+  $('copyCode').onclick = () => copy(active.code,active.code.startsWith('Miror:') ? 'Sigil' : 'Compatible Code')
+  $('loader').onsubmit = event => {
+    event.preventDefault()
+    openCode($('code').value)
+  }
+  $('add').onclick = showLoader
+  $('dismiss').onclick = () => $('sheet').close()
+  $('sample').onclick = () => openCode(SAMPLE)
+  $('export').onclick = downloadCSV
+  $('clear').onclick = resetFilters
+  $('search').oninput = refresh
+  $('sortBy').onchange = () => { collapsed.clear(); refresh() }
+  $('collapse').onclick = () => {
+    const fold = !!pages.length
+    collapsed.clear()
+    if (fold) for (const group of groups) collapsed.add(group.key)
+    drawGroups()
+  }
+  more.onclick = appendBatch
+  Array.from($('filters').children).forEach((button,i) => {
+    button.onclick = () => { filter = i; collapsed.clear(); refresh() }
+  })
+  for (const option of ['USD','EUR']) {
+    $(option.toLowerCase()).onclick = () => {
+      currency = option
+      $('usd').setAttribute('aria-pressed',String(currency === 'USD'))
+      $('eur').setAttribute('aria-pressed',String(currency === 'EUR'))
+      refresh()
+    }
+  }
+
+  function dots() {
+    const canvas = $('mirorDots')
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const scale = Math.min(window.devicePixelRatio || 1,2)
+    canvas.width = innerWidth * scale
+    canvas.height = innerHeight * scale
+    ctx.scale(scale,scale)
+    ctx.fillStyle = '#fff'
+    let seed = 917
+    const rand = () => (seed = seed * 16807 % 2147483647) / 2147483647
+    for (let i = 0; i < Math.max(44,innerHeight * innerWidth / 17000); i++) {
+      ctx.globalAlpha = .06 + rand() * .17
+      ctx.beginPath()
+      ctx.arc(rand()*innerWidth,rand()*innerHeight,.65 + rand() * 1.15,0,Math.PI*2)
+      ctx.fill()
+    }
+  }
+
+  function initialize() {
+    let last
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(STORAGE))
+      if (Array.isArray(saved?.binders)) {
+        binders = saved.binders.filter(b => b && typeof b.code === 'string' &&
+          Number.isSafeInteger(b.id) && Number.isSafeInteger(b.count))
+        serial = binders.reduce((n,b) => Math.max(n,b.id),Number.isSafeInteger(saved.serial) ? saved.serial : 0)
+        last = binders.find(b => b.id === saved.current) || binders[0]
+      }
+    } catch { /* Storage can be unavailable in private browsing. */ }
+    // Use the viewer's canonical origin for its own route, including local
+    // development. Pasted URLs always pass unchanged to the strict parser.
+    const route = () => 'https://miror.dog' + location.pathname.replace(/^\/s\/index\.html$/, '/s/') +
+      location.search + location.hash
+    const incoming = location.hash || location.search || !/^\/s\/?(index\.html)?$/.test(location.pathname)
+    if (incoming || last) openCode(incoming ? route() : last.code)
+    window.addEventListener('hashchange',() => {
+      if (location.hash) openCode(route())
+    })
+    catalog().then(data => {
+      for (const cardId of ['sv4-199','sv10-231','sv3pt5-199']) {
+        const card = cardIdentity(cardId,data)
+        $('fan').append(artwork({card,lang:'en'},false,true))
+      }
+    }).catch(() => { $('fan').hidden = true })
+    dots()
+    window.addEventListener('resize',dots,{passive:true})
+  }
+  initialize()
+})()

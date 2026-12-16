@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Page not found | Miror</title>
+  <script>
+    // GitHub Pages sends path-style Sigils here. Move the code into the fragment.
+    const match = location.pathname.match(/^\/s\/([^/]+)\/?$/)
+    if (match && /^(?:Miror|M|MIROR-SIGIL|MIROR-COMPAT-1)(?::|%3[aA])/.test(match[1])) {
+      location.replace('/s/#' + match[1])
+    }
+  </script>
+  <style>
+    body { background: #08090d; color: white; font: 16px system-ui; text-align: center; padding: 20vh 1rem }
+    a { color: white; margin: 10px }
+  </style>
+</head>
+<body>
+  <h1>Page not found</h1>
+  <a href="/">Miror home</a>
+  <a href="/s/">Sigil Viewer</a>
+</body>
+</html>

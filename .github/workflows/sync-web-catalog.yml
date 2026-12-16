@@ -1,0 +1,44 @@
+name: Sync Miror web catalog
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Content release tag (leave blank for latest)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-web-catalog
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'content-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Verify release and rebuild catalog
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          openssl version
+          python3 .github/scripts/sync_web_catalog.py --tag="$TAG"
+          python3 -m json.tool docs/s/catalog.json > /dev/null
+      - name: Publish changed catalog
+        run: |
+          git add -- docs/s/catalog.json
+          if ! git diff --cached --quiet -- docs/s/catalog.json; then
+            git config user.name Will
+            git config user.email willwolf3@gmail.com
+            tag=$(python3 -c 'import json; print(json.load(open("docs/s/catalog.json"))["releaseTag"])')
+            git commit -m "Sync web catalog from $tag" -- docs/s/catalog.json
+            git push origin HEAD:main
+          fi

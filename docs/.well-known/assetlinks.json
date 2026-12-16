@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "miror.tcg",
+      "sha256_cert_fingerprints": [
+        "8C:48:4D:A2:6B:B2:38:FD:EE:2A:A8:4E:F6:9E:1C:C0:8F:27:6A:95:81:07:75:74:09:C7:48:E2:5E:66:E0:83"
+      ]
+    }
+  }
+]

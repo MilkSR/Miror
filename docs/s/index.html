@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Shared Miror Collection</title>
+  <meta name="description" content="Open a Miror Sigil to browse a shared Pokémon card collection, compare prices and export a binder to CSV.">
+  <meta name="theme-color" content="#08090d">
+  <meta name="referrer" content="no-referrer">
+  <meta name="apple-itunes-app" content="app-id=6847431306">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Miror">
+  <meta property="og:url" content="https://miror.dog/s/">
+  <meta property="og:title" content="Shared Miror Collection">
+  <meta property="og:description" content="Explore a shared Pokémon card binder in Miror.">
+  <meta property="og:image" content="https://miror.dog/images/og-card-v2.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Three Pokémon cards from the Miror sample binder">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Shared Miror Collection">
+  <meta name="twitter:description" content="Explore a shared Pokémon card binder in Miror.">
+  <meta name="twitter:image" content="https://miror.dog/images/og-card-v2.png">
+  <meta name="twitter:image:alt" content="Three Pokémon cards from the Miror sample binder">
+  <link rel="canonical" href="https://miror.dog/s/">
+  <link rel="icon" href="/favicon-48.png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400..700&display=swap">
+  <link rel="stylesheet" href="/s/viewer.css">
+  <script defer src="/s/sigil-codec.js"></script>
+  <script defer src="/s/viewer.js" data-catalog="./catalog.json"
+    data-upgrade="https://raw.githubusercontent.com/MilkSR/Miror/main/docs/s/catalog.json"></script>
+</head>
+<body>
+  <canvas id="mirorDots" aria-hidden="true"></canvas>
+  <svg aria-hidden="true" width="0" height="0" style="position:absolute">
+    <defs>
+      <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+      <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+      <symbol id="out" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+      <symbol id="binder" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M9 3v18M2 8h4m-4 8h4m7-8h3"/></symbol>
+      <symbol id="link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7 7l2-2"/></symbol>
+      <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 4a2 2 0 0 0-2-1H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></symbol>
+      <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+      <symbol id="sort" viewBox="0 0 24 24"><path d="M7 4v16m-4-4 4 4 4-4M17 20V4m4 4-4-4-4 4"/></symbol>
+    </defs>
+  </svg>
+
+  <header>
+    <div class="wrap row">
+      <a class="brand" href="/" aria-label="Miror home"><img src="/icon-192.png" alt="" width="36" height="36"><span class="miror-wordmark">Miror</span></a>
+      <span class="product">Sigil Viewer</span>
+      <button id="getApp" class="pill push">Get Miror <svg><use href="#out"/></svg></button>
+      <button id="add" class="pill push" hidden><svg><use href="#plus"/></svg> Load Sigil</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <noscript>Turn on JavaScript to decode a Sigil in your browser.</noscript>
+    <section id="welcome">
+      <div class="fan" id="fan" aria-hidden="true"></div>
+      <h1>View a shared binder</h1>
+      <p>Paste a Miror Sigil or share link to explore the cards inside.</p>
+      <div id="homeForm">
+        <form id="loader">
+          <div class="paste">
+            <svg><use href="#link"/></svg>
+            <input id="code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Miror Sigil, compatible code or share link" placeholder="Paste a code or link" required>
+            <button class="pill primary" type="submit" id="submit">Load Sigil <svg><use href="#arrow"/></svg></button>
+          </div>
+          <p role="alert" class="error" id="loadError"></p>
+        </form>
+      </div>
+      <button class="pill" id="sample"><svg><use href="#binder"/></svg> Try Sample Binder</button>
+    </section>
+
+    <section id="collection" hidden aria-label="Shared collection">
+      <nav id="tabs" class="row" aria-label="Loaded Binders"></nav>
+      <div class="row summary">
+        <div>
+          <h1 id="title"></h1>
+          <p id="stats"></p>
+        </div>
+        <div class="row actions">
+          <a class="pill primary" id="openApp">Open in Miror <svg><use href="#out"/></svg></a>
+          <button class="pill" id="copyLink"><svg><use href="#link"/></svg>Copy Link</button>
+          <button class="pill" id="copyCode"><svg><use href="#copy"/></svg>Copy Sigil</button>
+        </div>
+      </div>
+      <p id="missing" hidden></p>
+      <div class="row tools">
+        <label class="pill search">
+          <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+          <input id="search" type="search" aria-label="Search binder" placeholder="Search name, set, number, tag…" autocomplete="off">
+        </label>
+        <label class="pill select">
+          <svg><use href="#sort"/></svg><select id="sortBy" aria-label="Sort by">
+            <option value="set">Set Release</option>
+            <option value="price">Price High-Low</option>
+            <option value="pokemon">Pokemon</option>
+            <option value="name">A-Z</option>
+          </select><svg><use href="#down"/></svg>
+        </label>
+        <div class="row currency" role="group" aria-label="Price source">
+          <button class="pill" id="usd" aria-pressed="true" title="TCGplayer">USD</button>
+          <button class="pill" id="eur" aria-pressed="false" title="Cardmarket">EUR</button>
+        </div>
+        <button class="pill" id="export"><svg><use href="#download"/></svg>Export CSV</button>
+      </div>
+      <div class="row compact">
+        <div class="row filters" role="group" aria-label="Filter cards" id="filters">
+          <button class="pill" aria-pressed="true">All</button>
+          <button class="pill" aria-pressed="false">Holo / Reverse</button>
+          <button class="pill" aria-pressed="false">1st Ed</button>
+          <button class="pill" aria-pressed="false">Graded</button>
+          <button class="pill" aria-pressed="false">Non-English</button>
+        </div>
+        <button class="plain push" id="collapse">Collapse All</button>
+      </div>
+      <div class="split">
+        <div id="results">
+          <p id="count" aria-live="polite"></p>
+          <div id="sections"></div>
+          <button class="pill" id="more" hidden>Show more cards</button>
+          <button class="pill" id="clear" hidden>Clear search and filters</button>
+          <div id="valueBar"><div id="value" class="pill"></div></div>
+        </div>
+        <dialog id="inspector" aria-labelledby="cardTitle">
+          <div class="row inspectorNav">
+            <button class="circle" id="previous" aria-label="Previous card"><svg><use href="#arrow"/></svg></button>
+            <span id="position"></span>
+            <button class="circle" id="next" aria-label="Next card"><svg><use href="#arrow"/></svg></button>
+            <button class="circle push" id="close" aria-label="Close card"><svg><use href="#cross"/></svg></button>
+          </div>
+          <div id="detail"></div>
+          <p class="disclosure">* Some marketplace links are affiliate links, and we may earn a commission if you buy through them.</p>
+        </dialog>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap row">
+    <span>Binders are saved for this tab only.</span>
+    <a class="push" href="/privacy/">Privacy Policy</a>
+  </footer>
+  <dialog id="sheet" aria-labelledby="loadTitle">
+    <div class="row"><h2 id="loadTitle">Load Sigil</h2><button class="circle push" aria-label="Close" id="dismiss"><svg><use href="#cross"/></svg></button></div>
+    <div id="sheetForm"></div>
+  </dialog>
+  <aside id="install" hidden aria-label="Install Miror">
+    <div class="row"><strong>Get Miror on your phone</strong><button class="circle push" id="hideInstall" aria-label="Dismiss"><svg><use href="#cross"/></svg></button></div>
+    <div class="row">
+      <a class="pill" href="https://testflight.apple.com/join/bGuqb5rJ" target="_blank" rel="noopener noreferrer">iOS TestFlight <svg><use href="#out"/></svg></a>
+      <a class="pill" href="https://play.google.com/store/apps/details?id=miror.tcg" target="_blank" rel="noopener noreferrer">Google Play <svg><use href="#out"/></svg></a>
+    </div>
+  </aside>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
