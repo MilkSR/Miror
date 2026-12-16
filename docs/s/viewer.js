@@ -828,6 +828,50 @@
     }
   }, {rootMargin:'500px'})
 
+  const classic30th = {
+    '1':'4','2':'5','3':'11','4':'11g','5':'18','6':'19','7':'25','8':'33','9':'41','10':'43',
+    '11':'47','12':'50','13':'57','14':'58','15':'69','16':'85','17':'89','18':'94','19':'99','20':'100',
+    '21':'101','22':'106p','23':'106m','24':'106','25':'108','26':'114','27':'123','28':'138','29':'149','30':'203'
+  }
+  const tcgdexExt = /\.(png|jpg|jpeg)(\?.*)?$/i
+  let tcgdexAssetFailures = 0
+  let tcgdexAssetsDownUntil = 0
+
+  function isTcgDexAsset(url) {
+    return typeof url === 'string' && url.startsWith('https://assets.tcgdex.net/')
+  }
+
+  function expandTcgDexAsset(url) {
+    if (!isTcgDexAsset(url)) return url ? [url] : []
+    const webp = url.replace(tcgdexExt, '.webp$2')
+    return webp !== url ? [webp, url] : [url]
+  }
+
+  function scrydexFallbackUrl(card, high) {
+    const primary = card.small || card.large || ''
+    if (!isTcgDexAsset(primary) && card.setId !== 'mep') return ''
+    const dash = card.cardId.indexOf('-')
+    const rawNum = String(card.number || (dash >= 0 ? card.cardId.slice(dash + 1) : '')).trim()
+    const num = rawNum.replace(/^0+(?=\d)/, '')
+    if (!num || !card.setId) return ''
+    let ptcgId = ''
+    if (card.setId === '30th') ptcgId = 'me55-' + num
+    else if (card.setId === '30thc') ptcgId = own(classic30th, num) ? 'me55c-' + classic30th[num] : ''
+    else ptcgId = card.setId.replace(/\./g, 'pt') + '-' + num
+    return ptcgId ? 'https://images.scrydex.com/pokemon/' + encodeURIComponent(ptcgId) + (high ? '/large' : '/small') : ''
+  }
+
+  function englishImageCandidates(card, high) {
+    const english = high ? card.large || card.small : card.small
+    const mirror = scrydexFallbackUrl(card, high)
+    const primaryList = expandTcgDexAsset(english)
+    const down = Date.now() < tcgdexAssetsDownUntil
+    const ordered = down && mirror && primaryList.some(isTcgDexAsset)
+      ? [mirror, ...primaryList]
+      : [...primaryList, ...(mirror ? [mirror] : [])]
+    return [...new Set(ordered.filter(Boolean))]
+  }
+
   function artwork({card, lang}, high = false, eager = false) {
     const view = currentView
     const frame = element('span','art')
@@ -838,31 +882,58 @@
     const image = element('img')
     image.alt = ''
     image.decoding = 'async'
-    let retry
-    image.onload = () => { fallback.hidden = true }
+    let queue = []
+    let current = ''
+    function next() {
+      if (!queue.length) {
+        current = ''
+        image.remove()
+        return
+      }
+      current = queue.shift()
+      if (!image.isConnected) fallback.after(image)
+      image.src = current
+    }
+    image.onload = () => {
+      if (isTcgDexAsset(current)) {
+        tcgdexAssetFailures = 0
+        tcgdexAssetsDownUntil = 0
+      }
+      fallback.hidden = true
+    }
     image.onerror = () => {
       fallback.hidden = false
-      if (retry) {
-        image.src = retry
-        retry = null
-      } else image.remove()
+      if (isTcgDexAsset(current)) {
+        tcgdexAssetFailures++
+        if (tcgdexAssetFailures >= 2) {
+          tcgdexAssetsDownUntil = Date.now() + 300000
+          const mirrorIndex = queue.findIndex(url => !isTcgDexAsset(url))
+          if (mirrorIndex > 0) queue.unshift(...queue.splice(mirrorIndex, 1))
+        }
+      }
+      next()
     }
-    function show(src, backup) {
-      if (!src) return
-      retry = backup && backup !== src ? backup : null
-      fallback.after(image)
-      image.src = src
+    function show(candidates) {
+      queue = [...new Set(candidates.filter(Boolean))]
+      if (!queue.length) return
+      next()
     }
     async function start() {
       if (!frame.isConnected || view?.signal.aborted) return
-      const english = high ? card.large || card.small : card.small
+      const englishCandidates = englishImageCandidates(card, high)
       // Missing English artwork can arrive with an inspector request. Never
       // start an English card lookup just because a tile became visible.
-      if (lang === 'en') return show(english)
+      if (lang === 'en') return show(englishCandidates)
       const local = await cachedLookup(card.cardId, lang, view)
       if (!frame.isConnected || view?.signal.aborted) return
-      if (local?.art) return show(local.art + (high ? '/high.webp' : '/low.webp'), english)
-      show(english)
+      if (local?.art) {
+        const localized = local.art + (high ? '/high.webp' : '/low.webp')
+        if (Date.now() < tcgdexAssetsDownUntil && englishCandidates.length && !isTcgDexAsset(englishCandidates[0])) {
+          return show([...englishCandidates, localized])
+        }
+        return show([localized, ...englishCandidates])
+      }
+      show(englishCandidates)
     }
     if (images && !eager && !high) {
       pending.set(frame,start)
