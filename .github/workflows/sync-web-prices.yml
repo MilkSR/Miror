@@ -1,0 +1,83 @@
+name: Sync web prices
+
+on:
+  schedule:
+    - cron: '25 21 * * *'
+  push:
+    branches: [main]
+    paths:
+      - docs/s/catalog.json
+      - .github/scripts/sync_web_prices.py
+      - .github/workflows/sync-web-prices.yml
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Revalidate the last snapshot even on deferred builds
+        type: boolean
+        required: false
+        default: false
+      refetch_usd:
+        description: Explicitly refetch unchanged TCGCSV prices and rebuild
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-web-prices
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Read the current public catalog and builder
+        run: git clone --depth=1 --branch main --single-branch "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+      - name: Build and verify daily snapshot
+        id: build
+        env:
+          FORCE: ${{ inputs.force }}
+          REFETCH_USD: ${{ inputs.refetch_usd }}
+        run: |
+          set -euo pipefail
+          folder=$(mktemp -d "$RUNNER_TEMP/web-prices.XXXXXXXX")
+          args=()
+          ref=refs/heads/web-prices
+          head=$(git ls-remote --refs origin "$ref")
+          expected=${head%%[[:space:]]*}
+          if [[ -n "$expected" ]]; then
+            git fetch --no-tags --depth=1 origin "$expected"
+            git show "$expected:prices.json" > "$RUNNER_TEMP/previous-prices.json"
+            args+=(--previous-prices "$RUNNER_TEMP/previous-prices.json")
+          fi
+          echo "expected=$expected" >> "$GITHUB_OUTPUT"
+          if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          if [[ "$REFETCH_USD" == true ]]; then args+=(--refetch-usd); fi
+          python3 -B .github/scripts/sync_web_prices.py \
+            --output "$folder/prices.json" "${args[@]}"
+          if [[ -f "$folder/prices.json" ]]; then
+            python3 -m json.tool "$folder/prices.json" > /dev/null
+            echo "folder=$folder" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish only prices.json on a new root commit
+        if: steps.build.outputs.folder != ''
+        working-directory: ${{ steps.build.outputs.folder }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ steps.build.outputs.expected }}
+        run: |
+          set -euo pipefail
+          git init
+          git checkout --orphan web-prices
+          git config user.name Will
+          git config user.email willwolf3@gmail.com
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git add -- prices.json
+          git commit -m "Update daily web price snapshot"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+            git push --force-with-lease="refs/heads/web-prices:$EXPECTED" origin HEAD:refs/heads/web-prices

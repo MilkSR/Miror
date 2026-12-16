@@ -115,8 +115,13 @@
   }
 
   const marketTag = /^variant:(product|pricekey):/
+  const firstTag = /^variant:(?:stamp|pricekey):(?:1st-edition|first-edition|firstedition)(?:-?holofoil)?$/
+  const firstEdition = entry => !!entry.isFirstEdition || !!entry.tags?.some(tag => firstTag.test(tag))
+  const hasOtherStamp = entry => entry.tags?.some(tag => tag.startsWith('variant:stamp:') && !firstTag.test(tag))
   function physicalKey(quote) {
-    return quote.tags.filter(tag => !marketTag.test(tag)).sort().join('|')
+    const attributes = quote.tags.filter(tag => !marketTag.test(tag) && !firstTag.test(tag))
+    if (firstEdition(quote)) attributes.push('variant:stamp:1st-edition')
+    return attributes.sort().join('|')
   }
 
   // A market ID may cover both Holo and Reverse. A price key may cover
@@ -142,84 +147,140 @@
     return merged.concat([...remaining])
   }
 
+  function marketProducts(prices, currency) {
+    if (prices.products) return prices.products[currency]
+    const index = currency === 'USD' ? 0 : 1
+    const flat = prices.p?.[index]
+    let quotes = catalogProducts(prices, currency)
+    if (prices.daily && currency === 'USD' && typeof flat === 'number') {
+      // Older snapshots may have scalar products. Only same-market fields
+      // can supply printing evidence for a scalar.
+      const keys = ['n','u','h','l','r'].filter(key => prices[key] === flat)
+      quotes = keys.map(key => {
+        const [name,type] = aggregateTypes[key]
+        return {price:flat / 100, tags:['variant:type:' + type,'variant:pricekey:' + name]}
+      })
+    }
+    return prices.daily ? quotes.map(q => ({...q,daily:true,updated:prices.updated[currency]})) : quotes
+  }
+
   function mergePrices(catalog, fresh) {
     const baseline = {...catalog, products:{}}
     const merged = {...catalog, ...fresh, products:{}, baseline, fresh}
     for (const currency of ['USD','EUR']) {
-      let saved = catalogProducts(catalog, currency)
-      const index = currency === 'USD' ? 0 : 1
-      const flat = catalog.p?.[index]
-      const other = catalog.p?.[1 - index]
-      // Equal prices collapse to one amount in p. The companion list still
-      // describes the printings, but its product IDs and amounts are market-specific.
-      if (typeof flat === 'number' && Array.isArray(other)) {
-        saved = other.slice(1).map(([,type]) =>
-          ({price:flat / 100, tags:['variant:type:' + aggregateTypes[type][1]]}))
+      const saved = marketProducts(catalog, currency)
+      let incoming = marketProducts(fresh, currency)
+      // The daily file can compact plain products into aggregate fields.
+      // Live aggregates alone do not identify an omitted detailed product.
+      if (fresh.daily && currency === 'USD' && !incoming.length &&
+          (saved.length || fieldQuote(catalog, 'p', currency))) {
+        incoming = ['n','u','h','l','r'].filter(key => fresh[key] > 0).map(key => {
+          const [name,type] = aggregateTypes[key]
+          return {...fieldQuote(fresh, key, currency),tags:['variant:type:' + type,'variant:pricekey:' + name]}
+        })
       }
       baseline.products[currency] = saved
-      merged.products[currency] = mergeProducts(saved, fresh.products[currency])
+      merged.products[currency] = mergeProducts(saved, incoming)
     }
     return merged
   }
 
-  function aggregateQuote(prices, key, currency) {
+  // Keep the date and source of the field that supplied the price.
+  function fieldQuote(prices, key, currency) {
     const provider = prices.fresh || prices
-    const live = provider[key] > 0 && !!provider.updated
-    return {price:prices[key] / 100, live, updated:live ? provider.updated[currency] : undefined}
+    const amount = key === 'p' ? provider.p?.[currency === 'USD' ? 0 : 1] : provider[key]
+    if (amount == null && prices.baseline) return fieldQuote(prices.baseline, key, currency)
+    if (typeof amount !== 'number') return null
+    return {price:amount / 100, daily:provider.daily, live:!!provider.updated && !provider.daily,
+      updated:provider.updated?.[currency]}
   }
 
-  // TCGdexPriceFetcher.resolveDetailedVariantEstimateFromCache. An exact saved
-  // product wins. A stale product ID may still have matching physical attributes.
-  function detailedQuote(entry, prices, currency) {
-    const variants = prices.products?.[currency] || catalogProducts(prices, currency)
-    const constant = prices.p?.[currency === 'USD' ? 0 : 1]
-    if (!variants.length) return typeof constant === 'number' ? {price:constant / 100} : null
+  // Product IDs and price keys are market-specific. Prefer the saved physical
+  // variant, then use the market tags to distinguish identical printings.
+  function priceQuote(entry, prices, currency) {
+    const first = firstEdition(entry)
+    const stamped = first || hasOtherStamp(entry)
+    const products = prices.products?.[currency] || catalogProducts(prices, currency)
+    const {baseline} = prices
+    const constant = stamped ? null : fieldQuote(prices, 'p', currency)
     const tags = (entry.tags || []).filter(t => t.startsWith('variant:') && !t.startsWith('variant:language:'))
-    const matches = required => variants.filter(v => required.every(tag => v.tags.includes(tag)))
+    const market = tags.filter(t => marketTag.test(t))
+    const attributes = tags.filter(t => !marketTag.test(t) && !firstTag.test(t))
+    const holo = /^holo$/i.test(entry.printingType.trim())
+    const reverse = /rev/i.test(entry.printingType)
+    const hasType = attributes.some(t => t.startsWith('variant:type:'))
+    // Keep the printing constraint even when this side of the snapshot is
+    // missing and setPrice is using the catalog. Shared prices have no type.
+    const source = prices.fresh || entry.card?.dailyPrices?.fresh || prices
+    const typedDaily = source.daily && (products.length || market.length || first ||
+      source.d || source.p?.some(Array.isArray) ||
+      (currency === 'USD' && Object.keys(aggregateTypes).some(field => source[field] > 0)))
+    if (!hasType && (attributes.length || (first && tags.length) || typedDaily)) {
+      const type = 'variant:type:' + (reverse ? 'reverse' : holo ? 'holo' : 'normal')
+      // A local ID can select a special product, but can also be shared
+      // across printings. Resolve only unambiguous matches in this edition.
+      if (typedDaily && market.length && market.length === tags.length) {
+        const local = products.filter(v => firstEdition(v) === first && v.tags.includes(type) &&
+          market.every(t => v.tags.includes(t)))
+        if (local.length === 1) return local[0]
+      }
+      attributes.push(type)
+    }
+    // The merged list already includes omitted catalog products. Never widen
+    // a saved physical key to a different stamp, size, foil or printing.
+    const key = attributes.length ? physicalKey({tags:attributes, isFirstEdition:first}) : ''
+    const variants = products.filter(v => key ? physicalKey(v) === key : firstEdition(v) === first)
+    if (key && !variants.length) {
+      // Legacy catalogs can store a single shared price. Preserve sparse
+      // estimates on partial live refreshes for rows without a product ID.
+      if (!products.length && !prices.fresh && !prices.daily && constant) return constant
+      if (!tags.length && !products.length && constant?.daily) return constant
+      if (!tags.length && !first && (holo || reverse) && baseline &&
+          currency === 'EUR' && Array.isArray(source.p?.[1])) {
+        return fieldQuote(baseline, 'p', currency)
+      }
+      if (baseline && !prices.fresh.daily && !stamped && !baseline.products[currency].length &&
+          !tags.some(t => t.startsWith('variant:product:')) && (constant || currency === 'EUR' || !hasType)) {
+        return constant || aggregateEstimate(entry, baseline, currency)
+      }
+      // Only typed USD fields establish a printing and edition on their own.
+      if (currency !== 'USD' || attributes.length !== 1) return null
+      for (const provider of typedDaily && !hasType && baseline ? [prices.fresh, baseline] : [prices]) {
+        for (const field of first ? 'Ff' : 'lhunr') {
+          if (attributes[0] === 'variant:type:' + aggregateTypes[field][1] && provider[field] > 0) {
+            return fieldQuote(provider, field, currency)
+          }
+        }
+      }
+      return null
+    }
+    if (!variants.length) {
+      if (prices.fresh?.daily && constant && !constant.daily) {
+        return aggregateEstimate(entry, prices.fresh, currency) || constant
+      }
+      return constant ?? aggregateEstimate(entry, prices, currency)
+    }
     const printing = v => v.tags.some(tag => {
       if (!tag.startsWith('variant:type:')) return false
-      if (/rev/i.test(entry.printingType)) return tag.includes('reverse')
-      if (/^holo$/i.test(entry.printingType)) return tag.includes('holo') && !tag.includes('reverse')
+      if (reverse) return tag.includes('reverse')
+      if (holo) return tag.includes('holo') && !tag.includes('reverse')
       return tag.includes('normal') || tag.includes('standard')
     })
     let candidates
     if (tags.length) {
-      candidates = matches(tags)
-      const attributes = tags.filter(tag => !marketTag.test(tag))
-      if (!candidates.length && attributes.length) candidates = matches(attributes)
+      candidates = variants.filter(v => market.every(t => v.tags.includes(t)))
+      if (!candidates.length && key) candidates = variants
     } else {
       candidates = variants.filter(printing)
-      if (entry.isFirstEdition) {
-        // The app's edition selector includes aggregate TCGplayer keys that
-        // don't have a corresponding detailed product.
-        const available = variants.slice()
-        if (currency === 'USD') {
-          for (const [field,[key,type]] of Object.entries(aggregateTypes)) {
-            const tag = 'variant:pricekey:' + key
-            if (prices[field] > 0 && !variants.some(v => v.tags.includes(tag))) {
-              available.push({...aggregateQuote(prices, field, currency),
-                tags:[tag,'variant:type:' + type]})
-            }
-          }
-        }
-        const relevant = available.filter(printing)
-        const first = (relevant.length ? relevant : available)
-          .filter(v => v.tags.some(tag => /1st-edition|first-edition|firstedition/.test(tag)))
-        if (first.length) candidates = first
-      }
     }
-    const {baseline} = prices
+    if (stamped && !candidates.length) return aggregateEstimate(entry, prices, currency)
     if (baseline && !candidates.length) {
-      // A scalar or aggregate has no product for mergeProducts to retain.
-      // Keep its value and source before considering an unrelated live minimum.
-      if (typeof constant === 'number') return {price:constant / 100}
-      if (!baseline.products[currency].length) {
-        const saved = aggregateEstimate(entry, baseline, currency)
-        if (saved) return saved
-      }
+      // Live responses may omit any previously selected product or field.
+      const saved = constant || (!baseline.products[currency].length && aggregateEstimate(entry, baseline, currency))
+      if (saved) return saved
     } else if (baseline) {
       // A cheaper newly supplied foil must not displace an omitted ordinary printing.
-      const original = detailedQuote(entry, baseline, currency)
+      const original = priceQuote(entry, baseline, currency)
       if (candidates.includes(original)) return original
     }
     const pool = candidates.length ? candidates : variants
@@ -230,20 +291,26 @@
   // market quote for all printings when there are no detailed products.
   // The catalog's priceKeys describes these sparse fields in cents.
   function aggregateEstimate(entry, prices, currency) {
+    // First edition is the only stamp represented in the aggregate fields.
+    if (hasOtherStamp(entry)) return null
     const holo = /^holo$/i.test(entry.printingType.trim())
     const reverse = /rev/i.test(entry.printingType)
-    let keys
-    if (currency === 'EUR') keys = 'ate'
-    else if (entry.isFirstEdition) keys = holo ? 'Fflhrnum' : 'fFunrlmh'
-    else keys = reverse ? 'rhlnumfF' : holo ? 'lhrnumfF' : 'unlhrfmF'
-    for (const key of keys) {
-      if (prices[key] > 0) return aggregateQuote(prices, key, currency)
+    const first = firstEdition(entry)
+    if (first && (currency !== 'USD' || entry.tags?.some(tag => /^variant:(subtype|foil|size):/.test(tag)))) return null
+    const requested = currency === 'EUR' ? 'ate' : first ? (holo ? 'F' : 'f') :
+      reverse ? 'r' : holo ? 'lh' : 'un'
+    const fallback = currency === 'EUR' ? '' : first ? (holo ? 'f' : 'F') :
+      reverse ? 'hlnum' : holo ? 'rnum' : 'lhrm'
+    // Resolve all metrics for this printing in the current source before
+    // trying older fields, then try other printings in the same edition.
+    for (const keys of [requested, fallback]) {
+      for (const source of prices.baseline ? [prices.fresh, prices.baseline] : [prices]) {
+        for (const key of keys) {
+          if (source[key] > 0) return fieldQuote(source, key, currency)
+        }
+      }
     }
     return null
-  }
-
-  function priceQuote(entry, prices, currency) {
-    return detailedQuote(entry, prices, currency) ?? aggregateEstimate(entry, prices, currency)
   }
 
   function unitPrice(entry, prices, currency) {
@@ -252,8 +319,8 @@
 
   // Normalize TCGdex responses once per identity. Keep detailed product dates
   // with their quotes so the inspector can show the selected market's timestamp.
-  const usdMetrics = ['marketPrice','market','avg','trend','midPrice','mid',
-    'lowPrice','low','highPrice','high','directLowPrice','directLow']
+  const usdMetrics = ['marketPrice','market','avg','trend']
+  const usdAsks = ['midPrice','mid','lowPrice','low','directLowPrice','directLow']
   const eurMetrics = ['avg','trend','avg30','avg7','avg1','low']
   const usdOrder = ['1st-edition-holofoil','1st-edition','unlimited-holofoil',
     'holofoil','reverse-holofoil','reverse','normal','unlimited']
@@ -267,11 +334,11 @@
   usdFields.set('reverse','r').set('market','m').set('holo','h')
     .set('firstedition','f').set('firsteditionholofoil','F')
 
-  function metric(source, keys) {
+  function metric(source, keys, limit = Number.MAX_SAFE_INTEGER / 100) {
     for (const key of keys) {
       const raw = source?.[key]
       const value = typeof raw === 'string' ? Number(raw) : raw
-      if (Number.isFinite(value) && value > 0 && value < Number.MAX_SAFE_INTEGER / 100) return value
+      if (Number.isFinite(value) && value > 0 && value < limit) return value
     }
     return null
   }
@@ -286,7 +353,8 @@
     if (!source || (source.unit && source.unit !== 'USD')) return quotes
     for (const [name, data] of Object.entries(source)) {
       if (!data || typeof data !== 'object' || ['url','unit','updated','updatedAt'].includes(name)) continue
-      const price = metric(data, usdMetrics)
+      // A high listing on its own, or a five-figure ask without a market, is not a quote.
+      const price = metric(data, usdMetrics) || metric(data, usdAsks, 10000)
       if (price) quotes.set(name.toLowerCase(), {price, product:data.productId ?? data.idProduct})
     }
     return quotes
@@ -348,7 +416,7 @@
       const keys = first
         ? (type === 'holo' ? ['1st-edition-holofoil','firsteditionholofoil'] : ['1st-edition','firstedition'])
         : [...(own(productKeys,type) || productKeys.other),...usdOrder,...[...quotes.keys()].sort()]
-      const key = keys.find(k => quotes.has(k))
+      const key = keys.find(k => quotes.has(k) && (first || !firstTag.test('variant:pricekey:' + k)))
       if (key) {
         const {price,product} = quotes.get(key)
         const attributes = [...tags,'variant:pricekey:' + tagPart(key)]
@@ -374,6 +442,7 @@
   const numeric = new Intl.Collator('en', {numeric:true, sensitivity:'base'}).compare
   const byName = (a, b) => numeric(a.card.name, b.card.name) || numeric(b.card.date, a.card.date) ||
     (a.card === b.card ? 0 : numeric(a.cardId, b.cardId))
+  const byPrice = (a,b) => (b.price || 0) - (a.price || 0) || byName(a,b)
   const filters = [
     () => true, r => /rev|holo/i.test(r.printingType) && !/non.?holo/i.test(r.printingType),
     r => r.isFirstEdition, r => r.isGraded, r => r.lang !== 'en'
@@ -469,7 +538,7 @@
     for (const group of sections) {
       group.rows.sort((a,b) => {
         if (sort === 'set') return byNumber(a) - byNumber(b) || numeric(a.card.number,b.card.number) || byName(a,b)
-        if (sort === 'price') return (b.price || 0) - (a.price || 0) || byName(a,b)
+        if (sort === 'price') return byPrice(a,b)
         return byName(a,b)
       })
     }
@@ -506,7 +575,7 @@
 
   const sources = document.currentScript.dataset
   const catalogURL = new URL(sources.catalog, document.currentScript.src)
-  let db, loading, upgrade
+  let db, loading, upgrade, priceSnapshot
   const CHECKED = 'miror.sigil.checkedCatalog.v2'
   const CHECK_TTL = 15 * 60 * 1000
   const CHECK_DELAYS = [0, 2000, 10000]
@@ -554,7 +623,7 @@
     for (const card of view.identities.values()) {
       if (!own(db.cards, card.cardId)) continue
       Object.assign(card, cardIdentity(card.cardId,db))
-      if (card.merged) card.merged = mergePrices(card.prices, card.merged.fresh)
+      mergeCardPrices(card)
     }
     view.catalog = db
     refreshMetadata()
@@ -606,6 +675,53 @@
       if (key === 'p') return validCompactProducts(prices.p)
       return (own(aggregateTypes, key) || /^[maAtTeE]$/.test(key)) && validAmount(prices[key])
     })
+  }
+
+  function validPriceSnapshot(next) {
+    if (next?.schemaVersion !== 1 || !Number.isSafeInteger(next.contentVersion) || next.contentVersion < 1 ||
+        !record(next.updated) || Object.keys(next.updated).length !== 2 || !record(next.cards)) return false
+    const validDate = date => typeof date === 'string' && /^(?!0000)\d{4}-\d{2}-\d{2}$/.test(date) &&
+      Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10) === date
+    if (!validDate(next.updated.USD) || !validDate(next.updated.EUR)) return false
+    const cards = Object.entries(next.cards)
+    return cards.length > 0 && cards.every(([id, prices]) =>
+      id.trim() && validPriceData(prices) && Object.keys(prices).length > 0)
+  }
+
+  function coversMarket(prices, currency) {
+    if (!prices) return false
+    const usd = currency === 'USD'
+    return !!(prices.d?.[currency] || prices.p?.[usd ? 0 : 1] ||
+      [...(usd ? 'nuhlrfFm' : 'ate')].some(key => prices[key] > 0))
+  }
+
+  // Both overlays start from the catalog. Selecting one per currency keeps
+  // inspector responses out of daily markets regardless of arrival order.
+  function mergeCardPrices(card) {
+    const data = priceSnapshot && own(priceSnapshot.cards, card.cardId)
+    card.dailyPrices = data ? mergePrices(card.prices, {...data, daily:true, updated:priceSnapshot.updated}) : null
+    card.merged = card.livePrices ? mergePrices(card.prices, card.livePrices) : null
+  }
+
+  async function loadPriceSnapshot() {
+    if (!sources.prices) return
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 6000)
+    try {
+      const response = await fetch(sources.prices, {signal:controller.signal, cache:'no-cache', credentials:'omit'})
+      if (!response.ok) return
+      const next = await response.json()
+      if (!validPriceSnapshot(next)) return
+      priceSnapshot = next
+    } catch {
+      // The bundled prices and on-demand inspector lookup remain available.
+      return
+    } finally {
+      clearTimeout(timer)
+    }
+    if (!currentView) return
+    for (const card of currentView.identities.values()) mergeCardPrices(card)
+    patchPrices()
   }
 
   function validCatalog(next) {
@@ -1058,10 +1174,15 @@
   function refreshMetadata() {
     const loaded = tiles.size
     const scroll = inspector.scrollTop
+    const focused = document.activeElement
+    const market = Array.from(inspector.querySelectorAll('.markets a')).indexOf(focused)
+    const focusedRow = [...tiles].find(([,tile]) => tile === focused)?.[0]
     updateStats()
-    refresh()
+    refresh({keepSelection:true})
     while (tiles.size < loaded && !more.hidden) appendBatch()
     if (selected) inspector.scrollTop = scroll
+    if (market >= 0) inspector.querySelectorAll('.markets a')[market]?.focus({preventScroll:true})
+    if (focusedRow && pages.includes(focusedRow)) ensureTile(focusedRow)?.focus({preventScroll:true})
   }
 
   async function openCode(input) {
@@ -1079,6 +1200,7 @@
       const code = decoded.sigilCode
       const catalogData = db
       const {items, identities} = buildRows(decoded.entries, catalogData)
+      if (priceSnapshot) for (const card of identities.values()) mergeCardPrices(card)
       let binder = binders.find(item => item.code === code)
       if (!binder) {
         binder = {code,id:++serial,count:total(items)}
@@ -1134,29 +1256,68 @@
       row.isFirstEdition ? '1st Edition' : '',languages.get(row.lang),countLabel(row.quantity)].filter(Boolean).join(', '))
   }
 
-  const priceSource = row => row.quote?.live ? 'Live TCGdex' : 'Catalog baseline'
+  const priceSource = row => row.price == null ? 'Unavailable' : row.quote?.daily ? 'Daily market snapshot' :
+    row.quote?.live ? 'Live TCGdex' : 'Catalog baseline'
   const priceDate = row => row.quote?.updated || ''
   function setPrice(row) {
-    row.quote = row.card.merged && priceQuote(row, row.card.merged, currency)
-    row.price = row.quote?.price ?? unitPrice(row, row.card.prices, currency)
+    const {dailyPrices, merged, prices} = row.card
+    const source = coversMarket(dailyPrices?.fresh, currency) ? dailyPrices : merged || prices
+    row.quote = priceQuote(row, source, currency)
+    row.price = row.quote?.price ?? null
   }
 
-  // Patch prices in place. Rebuilding the grid here would reset paging,
-  // move a price-sorted selection and steal focus from inspector controls.
   function applyPrices(card, prices) {
-    card.merged = mergePrices(card.prices, prices)
+    card.livePrices = prices
+    mergeCardPrices(card)
+    patchPrices(card)
+  }
+
+  function patchPrices(card) {
     for (const row of rows) {
-      if (row.card !== card) continue
+      if (card && row.card !== card) continue
       setPrice(row)
       const tile = tiles.get(row)
       if (tile) caption(tile, row)
     }
     updateValue()
-    if (selected?.card === card) renderQuote(selected)
+    if (selected && (!card || selected.card === card)) renderQuote(selected)
+    if ($('sortBy').value === 'price' && visible.length) reorderPrices()
   }
 
-  async function inspectPrices(card, view) {
+  // Price sort has one group. Reuse the loaded buttons, moving their siblings
+  // around the focused button, and leave the inspector's controls in place.
+  function reorderPrices() {
+    const sorted = groups[0].rows.sort(byPrice)
+    if (sorted.every((row,i) => row === visible[i])) return
+    visible = sorted.slice()
+    if (!pages.length) return
+    pages = visible
+    if (selected) updatePosition(pages.indexOf(selected))
+    const loaded = new Set(pages.slice(0,tiles.size))
+    let anchor = grid.contains(document.activeElement) ? document.activeElement : null
+    let movedFocus
+    for (const [row,tile] of tiles) {
+      if (loaded.has(row)) continue
+      if (tile === anchor) {
+        movedFocus = row
+        anchor = null
+      }
+      if (images) images.unobserve(tile.querySelector('.art'))
+      tile.remove()
+      tiles.delete(row)
+    }
+    for (const row of loaded) {
+      const tile = tiles.get(row) || makeTile(row)
+      if (tile === anchor) anchor = null
+      else grid.insertBefore(tile,anchor)
+    }
+    if (movedFocus) ensureTile(movedFocus)?.focus({preventScroll:true})
+  }
+
+  async function inspectPrices(row, view) {
+    const {card} = row
     if (card.inspected) return
+    if (card.dailyPrices && (coversMarket(card.dailyPrices.fresh, currency) || row.price != null)) return
     card.inspected = true
     if (card.missing) {
       // If still pending, applyLiveMetadata will finish the update.
@@ -1265,7 +1426,12 @@
     if (!more.hidden && nextBatch) nextBatch.observe(more)
   }
 
-  function drawGroups() {
+  function ensureTile(row) {
+    while (!tiles.has(row) && !more.hidden) appendBatch()
+    return tiles.get(row)
+  }
+
+  function drawGroups(keepSelection = false) {
     if (images) images.disconnect()
     tiles.clear()
     $('sections').replaceChildren()
@@ -1274,16 +1440,17 @@
     $('collapse').hidden = !groups.length
     $('collapse').textContent = pages.length ? 'Collapse All' : 'Expand All'
     appendBatch()
-    if (selected && pages.includes(selected)) inspect(selected)
+    if (selected && (keepSelection || pages.includes(selected))) inspect(selected)
     else hideInspector()
   }
 
-  function refresh() {
+  function refresh({keepSelection = false} = {}) {
     const tokens = normalize($('search').value).trim().split(/\s+/)
     Array.from($('filters').children).forEach((node,i) => node.setAttribute('aria-pressed',String(i === filter)))
     const matched = rows.filter(row => filters[filter](row) &&
       tokens.every(t => row.card.search.includes(t) || row.search.includes(t)))
     for (const row of matched) setPrice(row)
+    if (keepSelection && selected && !matched.includes(selected)) setPrice(selected)
     groups = groupCards(matched,$('sortBy').value)
     visible = groups.flatMap(group => group.rows)
     $('count').textContent = !rows.length ? 'This binder is empty.' :
@@ -1291,7 +1458,7 @@
     $('clear').hidden = !!visible.length || !rows.length
     $('export').disabled = !visible.length
     updateValue()
-    drawGroups()
+    drawGroups(keepSelection)
   }
 
   function updateValue() {
@@ -1320,15 +1487,26 @@
     detail.querySelector('.quoteStatus').textContent = priceSource(row) + (date ? ' · Updated ' + date : '')
   }
 
+  function updatePosition(index) {
+    const previous = $('previous'), next = $('next')
+    const focused = document.activeElement
+    $('position').textContent = index < 0 ? 'Outside results' : (index + 1) + ' of ' + pages.length
+    previous.disabled = index <= 0
+    next.disabled = index < 0 || index === pages.length - 1
+    if ((focused === previous || focused === next) && focused.disabled) {
+      const opposite = focused === next ? previous : next
+      const target = opposite.disabled ? $('close') : opposite
+      target.focus({preventScroll:true})
+    }
+  }
+
   function inspect(row) {
     const index = pages.indexOf(row)
-    if (index < 0) return
+    if (index < 0 && row !== selected) return
     tiles.get(selected)?.removeAttribute('aria-current')
     selected = row
     tiles.get(row)?.setAttribute('aria-current','true')
-    $('position').textContent = (index + 1) + ' of ' + pages.length
-    $('previous').disabled = index === 0
-    $('next').disabled = index === pages.length - 1
+    updatePosition(index)
     const card = row.card
     const title = element('h2','',card.name)
     title.id = 'cardTitle'
@@ -1366,7 +1544,7 @@
     }
     $('detail').replaceChildren(artwork(row,true),title,element('p','',subtitle),fields,status,tags,markets)
     renderQuote(row)
-    inspectPrices(card, currentView)
+    inspectPrices(row, currentView)
     if (!inspector.open) {
       if (small.matches) inspector.showModal()
       else inspector.show()
@@ -1375,11 +1553,13 @@
   }
 
   function page(offset) {
-    const row = pages[pages.indexOf(selected) + offset]
+    const index = pages.indexOf(selected)
+    if (index < 0) return
+    const row = pages[index + offset]
     if (!row) return
-    if (!tiles.has(row) && !more.hidden) appendBatch()
+    const tile = ensureTile(row)
     inspect(row)
-    if (!small.matches) tiles.get(row)?.scrollIntoView({block:'nearest'})
+    if (!small.matches) tile?.scrollIntoView({block:'nearest'})
   }
 
   $('next').onclick = () => page(1)
@@ -1563,6 +1743,7 @@
         $('fan').append(artwork({card,lang:'en'},false,true))
       }
     }).catch(() => { $('fan').hidden = true })
+    loadPriceSnapshot()
     dots()
     window.addEventListener('resize',dots,{passive:true})
   }
