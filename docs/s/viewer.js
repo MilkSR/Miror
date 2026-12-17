@@ -652,6 +652,7 @@
   const catalogURL = new URL(sources.catalog, document.currentScript.src)
   const pricesURL = sources.prices && new URL(sources.prices, document.currentScript.src)
   let db, loading, upgrade, priceSnapshot
+  let evidenceVersion = 0
   let snapshotPending = !!sources.prices
   const CHECKED = 'miror.sigil.checkedCatalog.v2'
   const CHECK_TTL = 15 * 60 * 1000
@@ -690,9 +691,9 @@
 
   // Native shares can carry catalogAssetVersion = 0. Render first, then
   // refresh all variants in place without replacing the user's filters or tab.
-  async function checkAfterRender(view, attempt) {
+  async function checkAfterRender(view, attempt, force = false) {
     if (view.signal.aborted) return
-    if (!recentlyChecked() && !await checkForUpgrade()) {
+    if ((force || !recentlyChecked()) && !await checkForUpgrade()) {
       scheduleCheck(view, attempt + 1)
       return
     }
@@ -703,7 +704,9 @@
       mergeCardPrices(card)
     }
     view.catalog = db
+    recoverMissingPrices(view)
     refreshMetadata()
+    scheduleCompaction(view)
   }
 
   const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -821,10 +824,12 @@
       }
     }
     priceSnapshot = snapshot && {...snapshot, omitted}
+    evidenceVersion++
     if (!currentView) return
     if (priceSnapshot) for (const card of currentView.identities.values()) mergeCardPrices(card)
     recoverMissingPrices(currentView)
     if (priceSnapshot || rows.some(row => row.price == null)) patchPrices()
+    if (priceSnapshot) scheduleCompaction(currentView)
   }
 
   async function loadPriceSnapshot() {
@@ -879,6 +884,7 @@
       next.sets = {...db.sets,...next.sets}
       next.setIdMap = {...db.setIdMap,...next.setIdMap}
       db = {...db,...next}
+      evidenceVersion++
       return true
     } catch {
       // Keep the working Pages copy and resolve individual gaps via TCGdex.
@@ -1042,7 +1048,11 @@
     let timer
     function flush() {
       timer = null
-      if (!view.signal.aborted) refreshMetadata()
+      if (!view.signal.aborted) {
+        recoverMissingPrices(view)
+        refreshMetadata()
+        scheduleCompaction(view,100)
+      }
     }
     async function worker() {
       for (const card of queue) {
@@ -1187,6 +1197,7 @@
   }
 
   const STORAGE = 'miror.sigil.binders.v1'
+  let handledURL = location.href
   let currentView = null
   let binders = [], active = null, serial = 0
   let rows = [], visible = [], groups = [], pages = []
@@ -1211,18 +1222,194 @@
     toastTimeout = setTimeout(() => { $('toast').hidden = true }, 3800)
   }
 
-  function persist() {
+  function persist(updateRoute = true) {
     try {
-      sessionStorage.setItem(STORAGE, JSON.stringify({binders, current:active?.id, serial}))
+      const saved = binders.map(({sourceCode,code,shareCode,aliases,key,id,count}) =>
+        ({sourceCode,code,shareCode,aliases,key,id,count}))
+      sessionStorage.setItem(STORAGE, JSON.stringify({binders:saved, current:active?.id ?? null, serial}))
     } catch {
       notify('Session storage unavailable. Keep this page open to switch binders.')
     }
+    if (!updateRoute) return
     try {
-      const url = new URL('/s/' + (active ? '#' + active.code : ''), location.href)
-      if (url.href !== location.href) history.replaceState(null,'',url)
+      const hash = active ? '#' + active.shareCode : ''
+      const route = hash && location.pathname === '/s/' && !location.search ? hash : '/s/' + hash
+      if (new URL(route,location.href).href !== location.href) history.replaceState(null,'',route)
+      handledURL = location.href
     } catch {
       notify('Use Copy Link to share this binder.')
     }
+  }
+
+  // Deflate streams for the same rows can differ across browsers. Hash the
+  // canonical decoded fields locally so those spellings share a tab too.
+  async function shareKey({metadata, entries, extensions}) {
+    if (extensions?.length || !globalThis.crypto?.subtle) return null
+    const input = new TextEncoder().encode(JSON.stringify([metadata,entries]))
+    const hash = await crypto.subtle.digest('SHA-256',input)
+    return btoa(String.fromCharCode(...new Uint8Array(hash)))
+  }
+
+  // Compression size varies between engines. Only removing selectors can
+  // reduce the number of tags in an equivalent, verified manifest.
+  const tagCount = decoded => decoded.entries.reduce((n, row) => n + row.variantTags.length, 0)
+
+  function findBinder(incoming, key) {
+    const code = incoming.shareCode
+    const match = binder => binder.sourceCode === code || binder.code === code || (key && key === binder.key)
+    if (active && match(active)) return active
+    // A retired compact alias can have different prices now. Revalidate
+    // it as a separate input, unless it supplies a richer original.
+    return binders.find(match) || binders.find(binder => binder.aliases.includes(code) &&
+      (binder.tagCount == null || tagCount(incoming) > binder.tagCount))
+  }
+
+  async function binderSource(binder, incoming) {
+    const code = binder.sourceCode || binder.code
+    let source = code === incoming?.shareCode ? incoming :
+      code === currentView?.decoded.shareCode ? currentView.decoded : await MirorSigil.decodeShare(code)
+    // The old storage format saved the original only as a transport alias.
+    if (!binder.sourceCode) {
+      for (const alias of binder.aliases) {
+        try {
+          const candidate = await MirorSigil.decodeShare(alias)
+          checkExpandedText(candidate.entries)
+          if (tagCount(candidate) > tagCount(source)) source = candidate
+        } catch { /* Ignore an unreadable legacy alias. */ }
+      }
+    }
+    if (incoming && tagCount(incoming) > tagCount(source)) source = incoming
+    checkExpandedText(source.entries)
+    return source
+  }
+
+  function setShare(binder, decoded, key) {
+    const {shareCode, shareLink, compatibleCode} = decoded
+    if (binder.code !== shareCode) {
+      binder.aliases = [...new Set([binder.code,...binder.aliases])].filter(c => c !== shareCode)
+    }
+    Object.assign(binder,{code:shareCode, shareCode, shareLink, compatCode:compatibleCode, key})
+  }
+
+  function publishShare() {
+    $('openApp').setAttribute('href','miror://s#' + active.shareCode)
+    $('copyCode').lastChild.textContent = active.shareCode === active.compatCode ? 'Copy Code' : 'Copy Sigil'
+    persist()
+  }
+
+  // Compare only transports revalidated against the same evidence. A past
+  // alias may no longer be safe after a provider adds a competing product.
+  function mergeTabs() {
+    const unique = new Map()
+    for (const binder of [...binders]) {
+      if (binder.validated !== evidenceVersion) continue
+      const key = binder.key || binder.code
+      const first = unique.get(key)
+      if (!first) {
+        unique.set(key,binder)
+        continue
+      }
+      const keep = binder === active ? binder : first
+      const drop = keep === first ? binder : first
+      if (drop.tagCount > keep.tagCount) {
+        keep.sourceCode = drop.sourceCode
+        keep.tagCount = drop.tagCount
+      }
+      keep.aliases = [...new Set([...keep.aliases,drop.code,...drop.aliases])].filter(c => c !== keep.code)
+      keep.id = first.id
+      binders.splice(binders.indexOf(drop),1)
+      unique.set(key,keep)
+    }
+  }
+
+  // A background original can become equivalent to the visible lean tab.
+  // Keep its live card objects, filters and any unambiguous selection.
+  function restoreRows(view, source) {
+    view.decoded = source
+    rows = source.entries.map(entry => physicalRow(entry,view.identities.get(entry.cardId)))
+    if (selected) {
+      const matches = rows.filter(row => row.card === selected.card && row.quantity === selected.quantity &&
+        row.rawCondition === selected.rawCondition && row.isGraded === selected.isGraded &&
+        row.gradeScoreTenths === selected.gradeScoreTenths && row.isFirstEdition === selected.isFirstEdition &&
+        selected.tags.every(tag => row.tags.includes(tag)))
+      if (matches.length === 1) selected = matches[0]
+      else hideInspector()
+    }
+    recoverMissingPrices(view)
+    refreshMetadata()
+    scheduleCompaction(view)
+  }
+
+  // Reuse live evidence for overlapping cards. Other background IDs need
+  // catalog and snapshot data only, without a search index for every row.
+  function backgroundIdentities(entries, view) {
+    const identities = new Map()
+    for (const {cardId} of entries) {
+      if (identities.has(cardId)) continue
+      let card = view.identities.get(cardId)
+      if (!card) {
+        card = cardIdentity(cardId,db)
+        mergeCardPrices(card)
+      }
+      identities.set(cardId,card)
+    }
+    return identities
+  }
+
+  // Only the active binder owns live requests and UI state. Decode inactive
+  // sources on demand once per catalog/snapshot revision, without fetching.
+  function scheduleCompaction(view, delay = 0) {
+    if (view.signal.aborted || view !== currentView) return
+    const revision = ++view.revision
+    const current = () => !view.signal.aborted && view === currentView && view.revision === revision &&
+      active && !$('collection').hidden
+    clearTimeout(view.timer)
+    view.timer = setTimeout(async () => {
+      if (!current()) return
+      let changed = false
+      for (const binder of [active,...binders.filter(b => b !== active)]) {
+        if (binder !== active && binder.validated === evidenceVersion) continue
+        try {
+          const source = binder === active ? view.decoded : await binderSource(binder)
+          if (!current()) return
+          const identities = binder === active ? view.identities : backgroundIdentities(source.entries,view)
+          const resolve = shareResolver(identities, !!priceSnapshot)
+          const next = source.shareCode === SAMPLE ? source :
+            await MirorSigil.compactShare(source,resolve,binder === active ? view.best : source)
+          if (!current()) return
+          const key = next.shareCode === binder.code && binder.key ? binder.key : await shareKey(next)
+          if (!current()) return
+          if (!binders.includes(binder)) continue
+          if (!binder.sourceCode) {
+            binder.sourceCode = source.shareCode
+            changed = true
+          }
+          binder.tagCount = tagCount(source)
+          binder.validated = evidenceVersion
+          if (next.shareCode === binder.code && key === binder.key) continue
+          if (binder === active && key && key === binder.key && next.bytes.length >= view.best.bytes.length) continue
+          setShare(binder,next,key)
+          if (binder === active) {
+            view.best = next
+            publishShare()
+          } else changed = true
+        } catch {
+          // A failed optional re-encode must not block the other binders.
+          if (!current()) return
+        }
+      }
+      const count = binders.length
+      mergeTabs()
+      if (count !== binders.length) {
+        $('title').textContent = 'Binder ' + active.id
+        drawTabs()
+      }
+      if (changed || count !== binders.length) persist(false)
+      if (active.sourceCode !== view.decoded.shareCode) {
+        const source = await binderSource(active)
+        if (current()) restoreRows(view,source)
+      }
+    },delay)
   }
 
   function drawTabs() {
@@ -1233,7 +1420,7 @@
       const title = 'Binder ' + binder.id
       const select = element('button','',title + ' · ' + countLabel(binder.count))
       select.setAttribute('aria-current', String(binder === active))
-      select.onclick = () => { if (binder !== active) openCode(binder.code) }
+      select.onclick = () => { if (binder !== active) openCode(binder.code,binder) }
       const close = element('button','circle')
       close.setAttribute('aria-label','Close ' + title)
       close.append(icon('cross'))
@@ -1257,14 +1444,17 @@
   }
 
   function showWelcome() {
+    operation++
+    setLoading(false)
     currentView?.controller.abort()
     currentView = null
     active = null
+    if ($('sheet').open) $('sheet').close()
     rows = visible = pages = groups = []
     hideInspector()
     if (images) images.disconnect()
     $('homeForm').append($('loader'))
-    $('welcome').hidden = $('getApp').hidden = false
+    $('welcome').hidden = false
     $('collection').hidden = $('add').hidden = true
     tiles.clear()
     $('sections').replaceChildren()
@@ -1284,7 +1474,10 @@
     binders.splice(index, 1)
     if (current) showWelcome()
     persist()
-    if (current && binders.length) openCode(binders[Math.min(index,binders.length-1)].code)
+    if (current && binders.length) {
+      const next = binders[Math.min(index,binders.length-1)]
+      openCode(next.code,next)
+    }
     else drawTabs()
   }
 
@@ -1316,52 +1509,74 @@
     if (focusedRow && pages.includes(focusedRow)) ensureTile(focusedRow)?.focus({preventScroll:true})
   }
 
-  async function openCode(input) {
+  async function openCode(input, target) {
     const token = ++operation
     $('loadError').textContent = ''
     setLoading(true)
     try {
-      const [decoded] = await Promise.all([MirorSigil.decodeShare(input), catalog()])
+      const [incoming] = await Promise.all([MirorSigil.decodeShare(input), catalog()])
       if (token !== operation) return
-      checkExpandedText(decoded.entries)
+      checkExpandedText(incoming.entries)
+      const key = await shareKey(incoming)
+      if (token !== operation) return
+      const {shareCode:code} = incoming
+      let binder = target || findBinder(incoming,key)
+      const decoded = binder ? await binderSource(binder,incoming) : incoming
+      if (token !== operation || (binder && !binders.includes(binder))) return
+      if (binder && binder === active && decoded.shareCode === currentView.decoded.shareCode) {
+        if ($('sheet').open) $('sheet').close()
+        $('code').value = ''
+        if (key && key === binder.key && incoming.bytes.length < currentView.best.bytes.length) {
+          currentView.best = incoming
+          setShare(binder,incoming,key)
+          publishShare()
+          scheduleCompaction(currentView)
+        } else persist()
+        return
+      }
       const checkNow = decoded.metadata.catalogAssetVersion > db.contentVersion ||
         decoded.entries.some(entry => !own(db.cards, entry.cardId))
-      if (checkNow) await checkForUpgrade()
-      if (token !== operation) return
-      const {shareCode:code, sigilCode, shareLink} = decoded
       const catalogData = db
       const {items, identities} = buildRows(decoded.entries, catalogData)
       if (priceSnapshot) for (const card of identities.values()) mergeCardPrices(card)
-      let binder = binders.find(item => item.code === code)
       if (!binder) {
-        binder = {code,id:++serial}
+        binder = {code,aliases:[],id:++serial}
         binders.push(binder)
       }
+      binder.sourceCode = decoded.shareCode
+      binder.tagCount = tagCount(decoded)
       binder.count = total(items)
+      binder.validated = null
       currentView?.controller.abort()
       const controller = new AbortController()
       const view = {controller, signal:controller.signal, identities, requests:new Map(), catalog:catalogData,
-        sigilCode, shareLink}
+        decoded, best:incoming, revision:0}
+      view.signal.addEventListener('abort', () => clearTimeout(view.timer), {once:true})
       currentView = view
       active = binder
       rows = items
       hideInspector()
       if ($('sheet').open) $('sheet').close()
       $('code').value = ''
-      $('welcome').hidden = $('getApp').hidden = true
+      $('welcome').hidden = true
       $('collection').hidden = $('add').hidden = false
       $('title').textContent = 'Binder ' + active.id
       updateStats()
-      $('openApp').setAttribute('href','miror://s#' + code)
-      $('copyCode').lastChild.textContent = sigilCode ? 'Copy Sigil' : 'Copy Code'
+      setShare(binder,incoming,key)
+      publishShare()
       drawTabs()
       $('sortBy').value = 'set'
       recoverMissingPrices(view)
       resetFilters()
-      persist()
       window.scrollTo(0,0)
-      resolveUnknowns(view)
-      requestAnimationFrame(() => scheduleCheck(view, checkNow ? 1 : 0))
+      scheduleCompaction(view)
+      // Never block the first render on a remote catalog upgrade. Give it
+      // first chance to supply missing cards before individual lookups.
+      if (checkNow) {
+        checkAfterRender(view,0,true).then(() => {
+          if (!view.signal.aborted) resolveUnknowns(view)
+        })
+      } else requestAnimationFrame(() => scheduleCheck(view,0))
     } catch (error) {
       if (token !== operation) return
       if (active && !$('sheet').open) showLoader()
@@ -1410,10 +1625,80 @@
     return quote
   }
 
+  // 0.16.3 tries exact tags, then attributes, then the cheapest remaining
+  // product. Its printing filter applies only when no non-language tags
+  // remain. Guard that selection too, especially for shared product IDs.
+  function appProduct(row, offers) {
+    const tags = row.tags.filter(t => t.startsWith('variant:') && !t.startsWith('variant:language:'))
+    let choices
+    if (tags.length) {
+      choices = offers.filter(q => tags.every(t => q.tags.includes(t)))
+      const attributes = tags.filter(t => !marketTag.test(t))
+      if (!choices.length && attributes.length) {
+        choices = offers.filter(q => attributes.every(t => q.tags.includes(t)))
+      }
+    } else {
+      const printing = /rev/i.test(row.printingType) ? 'reverse' : /^holo$/i.test(row.printingType) ? 'holo' : 'normal'
+      choices = offers.filter(q => matchesPrinting(q,printing))
+      if (row.isFirstEdition) {
+        const first = (choices.length ? choices : offers).filter(firstEdition)
+        if (first.length) choices = first
+      }
+    }
+    return (choices.length ? choices : offers).reduce((best,q) => !best || q.price < best.price ? q : best,null)
+  }
+
+  // Keep the codec independent of price file formats. Only detailed daily
+  // rows supply positive evidence. Include older and live details as vetoes.
+  function shareResolver(identities, verified = true) {
+    const cache = new Map()
+    function evidence(card) {
+      const daily = [], all = [], markets = []
+      let ambiguous = false
+      for (const currency of ['USD','EUR']) {
+        const current = card.dailyPrices?.fresh
+        if (verified && current && !card.missing) daily.push(...catalogProducts(current,currency))
+        for (const source of [current,card.previousPrices?.fresh,card.prices,card.livePrices]) {
+          if (!source) continue
+          const offers = source.products?.[currency] || catalogProducts(source,currency)
+          if (!offers.length) continue
+          markets.push(offers)
+          all.push(...offers)
+          // Providers can replace IDs between snapshots. Compare coexisting
+          // offers within each provider, retaining IDs even on price ties.
+          const byVariant = new Map()
+          for (const q of offers) {
+            const id = q.tags.find(t => t.startsWith('variant:product:'))
+            if (!id) continue
+            const key = physicalKey(q)
+            const previous = byVariant.get(key)
+            if (previous && previous !== id) ambiguous = true
+            byVariant.set(key,id)
+          }
+        }
+      }
+      return {daily,all,markets,ambiguous}
+    }
+    return entry => {
+      const card = identities.get(entry.cardId)
+      if (!cache.has(card)) cache.set(card,evidence(card))
+      const {daily,all,markets,ambiguous} = cache.get(card)
+      const row = physicalRow(entry,card)
+      const first = firstEdition(row)
+      return {
+        usd:marketQuote(row,'USD'), eur:marketQuote(row,'EUR'), first, lang:row.lang,
+        app:markets.map(offers => appProduct(row,offers)),
+        details:daily.filter(q => firstEdition(q) === first),
+        variants:all.filter(q => firstEdition(q) === first), ambiguous
+      }
+    }
+  }
+
   function applyPrices(card, prices) {
     card.livePrices = prices
     mergeCardPrices(card)
     patchPrices(card)
+    if (currentView) scheduleCompaction(currentView,100)
   }
 
   function patchPrices(card) {
@@ -1868,8 +2153,8 @@
   document.addEventListener('visibilitychange',() => {
     if (document.hidden) clearTimeout(installTimeout)
   })
-  $('copyLink').onclick = () => copy(currentView.shareLink,'Link')
-  $('copyCode').onclick = () => copy(active.code,currentView.sigilCode ? 'Sigil' : 'Compatible Code')
+  $('copyLink').onclick = () => copy(active.shareLink,'Link')
+  $('copyCode').onclick = () => copy(active.shareCode,active.shareCode === active.compatCode ? 'Compatible Code' : 'Sigil')
   $('loader').onsubmit = event => {
     event.preventDefault()
     openCode($('code').value)
@@ -1932,23 +2217,45 @@
         for (const tab of saved.binders) {
           if (typeof tab?.code !== 'string' || !Number.isSafeInteger(tab.id) || !Number.isSafeInteger(tab.count)) continue
           serial = Math.max(serial,tab.id)
-          let code
-          try { code = MirorSigil.toShareCode(tab.code) } catch { continue }
-          if (!unique.has(code) || tab.id === saved.current) unique.set(code,{code,id:tab.id,count:tab.count})
+          let code, sourceCode
+          try { code = MirorSigil.toShareCode(tab.shareCode || tab.code) } catch { continue }
+          if (typeof tab.sourceCode === 'string') {
+            try { sourceCode = MirorSigil.toShareCode(tab.sourceCode) } catch { /* Legacy fallback below. */ }
+          }
+          const aliases = Array.isArray(tab.aliases) ? tab.aliases.filter(alias => typeof alias === 'string') : []
+          // Equal outgoing links can hide different sources during a
+          // snapshot update. Only collapse identical inputs at startup.
+          const identity = sourceCode || code
+          const previous = unique.get(identity)
+          const restored = {sourceCode,code,shareCode:code,aliases,key:tab.key,id:tab.id,count:tab.count}
+          if (previous) {
+            const keep = tab.id === saved.current ? restored : previous
+            keep.aliases = [...new Set([...previous.aliases,...aliases,previous.code,code])].filter(c => c !== keep.code)
+            unique.set(identity,keep)
+          } else unique.set(identity,restored)
         }
         binders = [...unique.values()]
-        last = binders.find(b => b.id === saved.current) || binders[0]
+        if (saved.current !== null) last = binders.find(b => b.id === saved.current) || binders[0]
       }
     } catch { /* Storage can be unavailable in private browsing. */ }
     // Use the viewer's canonical origin for its own route, including local
     // development. Pasted URLs always pass unchanged to the strict parser.
     const route = () => 'https://miror.dog' + location.pathname.replace(/^\/s\/index\.html$/, '/s/') +
       location.search + location.hash
-    const incoming = location.hash || location.search || !/^\/s\/?(index\.html)?$/.test(location.pathname)
-    if (incoming || last) openCode(incoming ? route() : last.code)
-    window.addEventListener('hashchange',() => {
-      if (location.hash) openCode(route())
-    })
+    const incoming = () => location.hash || location.search || !/^\/s\/?(index\.html)?$/.test(location.pathname)
+    if (incoming()) openCode(route())
+    else if (last) openCode(last.code,last)
+    function navigate() {
+      if (handledURL === location.href) return
+      handledURL = location.href
+      if (incoming()) openCode(route())
+      else {
+        showWelcome()
+        persist(false)
+      }
+    }
+    window.addEventListener('popstate',navigate)
+    window.addEventListener('hashchange',navigate)
     catalog().then(data => {
       for (const cardId of ['sv4-199','sv10-231','sv3pt5-199']) {
         const card = cardIdentity(cardId,data)

@@ -65,6 +65,7 @@ header {
   border-bottom: var(--line);
 }
 header .wrap { height: calc(var(--top) - 1px) }
+.headerActions { flex: none }
 .brand { gap: 9px }
 .brand img { border-radius: 10px }
 .miror-wordmark {
@@ -232,6 +233,9 @@ dialog::backdrop { background: #000b }
   footer { font-size: 12px }
 }
 @media (max-width: 520px) {
+  .product { display: none }
+  .headerActions { gap: 6px }
+  .headerActions .pill { padding-inline: 10px }
   .actions svg, #export svg, .paste > svg { display: none }
   .tools { gap: 6px }
   .filters { gap: 5px }
@@ -240,7 +244,7 @@ dialog::backdrop { background: #000b }
   .group .meta { font-size: 13px }
 }
 @media (max-width: 390px) {
-  .product, .paste .pill svg, #add svg { display: none }
+  .paste .pill svg, .headerActions svg { display: none }
   .tools .pill:not(.search) { font-size: 12px; padding-inline: 7px }
   select { font-size: 12px }
   .actions .pill { font-size: 12px }
