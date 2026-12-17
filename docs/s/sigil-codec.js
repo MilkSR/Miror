@@ -723,6 +723,15 @@
       this.code = (((this.code - offset) << 1n) & ARITHMETIC_MASK) | this.read();
     }
 
+    requireFinished() {
+      // Each shift accounts for one output bit. The 32-bit lookahead must
+      // end on finish()'s 01 or 10, with only zero padding to the byte boundary.
+      const terminal = this.low < ARITHMETIC_QUARTER ? ARITHMETIC_QUARTER : ARITHMETIC_HALF;
+      const synthetic = this.position - this.bytes.length * 8;
+      check(synthetic >= 23 && synthetic <= 30 && this.code === terminal,
+        'Invalid arithmetic termination or trailing data');
+    }
+
     scaledValue(total) {
       check(total >= 1 && total <= MAX_ARITHMETIC_TOTAL, 'Invalid arithmetic total');
       check(this.code >= this.low && this.code <= this.high, 'Invalid arithmetic code');
@@ -1155,11 +1164,22 @@
   const PRINTING_VALUES = ['Standard', 'Holo', 'Rev Holo', 'Reverse Holo'];
   const CONDITION_VALUES = ['NM', 'LP', 'MP', 'HP', 'DMG', null];
 
+  // Mirror the viewer limit before sorting or expanding shared strings for display.
+  function rowTextBudget() {
+    let remaining = 8 * 1024 * 1024;
+    return row => {
+      remaining -= row.cardId.length + row.printingType.length + (row.rawCondition?.length || 0);
+      for (const tag of row.variantTags) remaining -= tag.length + 1;
+      check(remaining >= 0, 'Binder exceeds the 8,388,608-character row limit. Share it in smaller binders.');
+    };
+  }
+
   // Accept the viewer's flat rows as well as Kotlin's variant and condition
   // objects. Defaults apply only to omitted fields. A null condition is data.
   function normalizeRows(entries) {
     check(Array.isArray(entries) && entries.length <= MAX_SOURCE_ROWS, 'Invalid share row count');
     const unique = new Map();
+    const spend = rowTextBudget();
     let tagCount = 0;
     for (const entry of entries) {
       const { cardId, quantity = 1 } = entry;
@@ -1186,6 +1206,7 @@
         existing.quantity += quantity;
         check(existing.quantity <= MAX_INT, 'Aggregated share quantity overflow');
       } else {
+        spend(row);
         tagCount += tags.length;
         check(tagCount <= MAX_TOTAL_TAGS, 'Too many variant tags');
         check(unique.size < MAX_PHYSICAL_ROWS, 'Too many physical rows');
@@ -1291,6 +1312,7 @@
     }
 
     // Each physical variant must already aggregate all its copies into quantity.
+    rows.forEach(rowTextBudget());
     rows.sort(comparePhysical);
     for (let i = 1; i < rows.length; i++) {
       check(comparePhysical(rows[i - 1], rows[i]) !== 0, 'Duplicate physical entries');
@@ -1337,26 +1359,484 @@
     }
   }
 
+  // Schema 7 uses the same arithmetic engine as 6. A table stores the
+  // byte LCP, then the suffix length and bytes. Decode only the joined bytes.
+  const CURRENT_SCHEMA_VERSION = 7;
+  const PRODUCT = 'variant:product:';
+  const PRODUCT_TAG = /^variant:product:([1-9][0-9]{0,11})$/;
+  const PRINTINGS_V7 = PRINTING_VALUES.slice(0, 3);
+
+  function writeTable(w, strings, limit, spend) {
+    check(strings.length <= limit, 'Too many dictionary entries');
+    w.gamma(strings.length + 1);
+    let previous = null;
+    for (const value of strings) {
+      const bytes = canonicalUtf8(value);
+      spend(bytes.length);
+      const shared = previous ? commonPrefixLength(previous, bytes) : 0;
+      if (previous) w.gamma(shared + 1);
+      w.gamma(bytes.length - shared + 1);
+      for (let i = shared; i < bytes.length; i++) w.fixed(bytes[i], 8);
+      previous = bytes;
+    }
+  }
+
+  function readTable(d, limit, spend) {
+    const size = d.gamma() - 1;
+    check(size <= limit, 'Too many dictionary entries');
+    const strings = [];
+    let previous = new Uint8Array(0);
+    for (let i = 0; i < size; i++) {
+      const shared = i ? d.gamma() - 1 : 0;
+      const length = shared + d.gamma() - 1;
+      check(shared <= previous.length && length <= MAX_VALUE_BYTES, 'Invalid dictionary prefix or length');
+      spend(length);
+      const bytes = new Uint8Array(length);
+      bytes.set(previous.subarray(0, shared));
+      for (let j = shared; j < length; j++) bytes[j] = d.fixed(8);
+      const value = utf8.decode(bytes);
+      check(!i || compareUtf8(strings[i - 1], value) < 0, 'Unordered dictionary');
+      strings.push(value);
+      previous = bytes;
+    }
+    return strings;
+  }
+
+  function writeIndex(w, index, size) {
+    if (size > 1) w.encode(index, index + 1, size);
+  }
+
+  function readIndex(d, size) {
+    if (size === 1) return 0;
+    const index = d.scaledValue(size);
+    d.consume(index, index + 1, size);
+    return index;
+  }
+
+  // P(the first selection is before x) = 1 - C(n-x,k)/C(n,k).
+  // Bound the interval to n/k slots so every outcome has nonzero mass.
+  // The 36-bit intermediate times a 16-bit domain is exact in JS and Kotlin.
+  function beforeSlot(n, k, x) {
+    let none = 2 ** 36;
+    for (let i = 0; i < k; i++) none = Math.floor(none * (n - i - x) / (n - i));
+    return MAX_ARITHMETIC_TOTAL - Math.floor(none / 65536);
+  }
+
+  // Batch long unselected runs in very sparse columns. Scanning the whole
+  // binder per tag would require billions of steps at the membership cap.
+  function writeSubset(w, total, positions) {
+    let start = 0, k = positions.length;
+    while (k > 1 && total - start >= 128 * k) {
+      const n = total - start, block = Math.floor(n / k);
+      const gap = Math.min(block, positions[positions.length - k] - start);
+      const end = gap === block ? MAX_ARITHMETIC_TOTAL : beforeSlot(n, k, gap + 1);
+      w.encode(beforeSlot(n, k, gap), end, MAX_ARITHMETIC_TOTAL);
+      if (gap < block) k--;
+      start += gap < block ? gap + 1 : block;
+    }
+    if (k === 1) writeIndex(w, positions[positions.length - 1] - start, total - start);
+    else w.subset(total - start, start ? positions.slice(-k).map(i => i - start) : positions);
+  }
+
+  function readSubset(d, total, count) {
+    check(count > 0 && count <= total, 'Invalid subset count');
+    const selected = [];
+    let start = 0, k = count;
+    while (k > 1 && total - start >= 128 * k) {
+      const n = total - start, block = Math.floor(n / k);
+      const target = d.scaledValue(MAX_ARITHMETIC_TOTAL);
+      let gap = 0, limit = block + 1, low = 0, high = MAX_ARITHMETIC_TOTAL;
+      while (gap + 1 < limit) {
+        const mid = (gap + limit) >>> 1, cut = beforeSlot(n, k, mid);
+        if (cut > target) { limit = mid; high = cut; }
+        else { gap = mid; low = cut; }
+      }
+      d.consume(low, high, MAX_ARITHMETIC_TOTAL);
+      if (gap < block) { selected.push(start + gap); k--; }
+      start += gap < block ? gap + 1 : block;
+    }
+    if (k === 1) selected.push(start + readIndex(d, total - start));
+    else for (const i of d.subset(total - start, k)) selected.push(start + i);
+    return selected;
+  }
+
+
+  const gammaBits = value => 2 * (31 - Math.clz32(value)) + 1;
+
+  // Compare C(n,k) with 2^bits. Keep the product in [1,2) to avoid
+  // overflow, rounding bit costs to bytes, or platform-specific logarithms.
+  function subsetCheaper(n, k, bits) {
+    let mantissa = 1;
+    k = Math.min(k, n - k);
+    for (let i = 1; i <= k && bits > 0; i++) {
+      mantissa = mantissa * (n - k + i) / i;
+      while (mantissa >= 2) { mantissa /= 2; bits--; }
+    }
+    return bits > 0;
+  }
+
+  function writeNumbers(w, values) {
+    values.sort((a, b) => a - b);
+    const count = values.length, min = values[0], span = values[count - 1] - min;
+    w.gamma(count);
+    w.gamma(min + 1);
+    if (count === 1) return;
+    if (span === count - 1) return w.fixed(0, 2);
+    const gaps = values.slice(1).map((n, i) => n - values[i]);
+    let cost = Infinity, parameter = 0;
+    for (let k = 0; k <= 7; k++) {
+      let bits = 3;
+      for (const gap of gaps) {
+        const q = (gap - 1) >>> k;
+        if (q > MAX_RICE_QUOTIENT) { bits = Infinity; break; }
+        bits += q + 1 + k;
+      }
+      if (bits < cost) { cost = bits; parameter = k; }
+    }
+    // Extremely wide outliers can exceed the Rice unary work limit.
+    const wide = span - 1 > MAX_SUBSET_ITEMS && gaps.reduce((s, g) => s + gammaBits(g), 0) < cost;
+    const excess = span - count + 2;
+    if (count >= 3 && span - 1 <= MAX_SUBSET_ITEMS &&
+        subsetCheaper(span - 1, count - 2, cost - gammaBits(excess))) {
+      w.fixed(1, 2);
+      w.gamma(excess);
+      writeSubset(w, span - 1, values.slice(1, -1).map(n => n - min - 1));
+    } else if (wide) {
+      w.fixed(3, 2);
+      for (const gap of gaps) w.gamma(gap);
+    } else {
+      w.fixed(2, 2);
+      w.fixed(parameter, 3);
+      for (const gap of gaps) w.rice(gap, parameter);
+    }
+  }
+
+  function readNumbers(d, remaining) {
+    const count = d.gamma(), min = d.gamma() - 1;
+    check(count <= remaining, 'Too many transmitted identities');
+    if (count === 1) return [min];
+    const mode = d.fixed(2);
+    if (mode === 1) {
+      const span = d.gamma() + count - 2;
+      check(count >= 3 && span - 1 <= MAX_SUBSET_ITEMS && min + span < MAX_INT, 'Invalid collector span');
+      const middle = readSubset(d, span - 1, count - 2);
+      return [min, ...middle.map(i => min + i + 1), min + span];
+    }
+    const k = mode === 2 ? d.fixed(3) : 0;
+    const values = [min];
+    while (values.length < count) {
+      const n = values[values.length - 1] + (mode === 0 ? 1 : mode === 2 ? d.rice(k) : d.gamma());
+      check(n < MAX_INT, 'Collector number overflow');
+      values.push(n);
+    }
+    return values;
+  }
+
+  function encodeIdentitiesV7(w, ids) {
+    check(ids.length <= MAX_IDENTITIES, 'Too many transmitted identities');
+    const spend = identityBudget(), groups = new Map(), generic = [], prefixes = new Set();
+    for (const id of ids) {
+      const dash = id.lastIndexOf('-');
+      const match = dash > 0 && /^([^0-9]*)([0-9]{1,10})$/.exec(id.slice(dash + 1));
+      if (!match || Number(match[2]) >= MAX_INT) {
+        generic.push(id);
+        continue;
+      }
+      spend(canonicalUtf8(id, MAX_ID_BYTES).length);
+      const set = id.slice(0, dash), [, prefix, digits] = match;
+      const width = digits.length > 1 && digits[0] === '0' ? digits.length : 0;
+      prefixes.add(prefix);
+      if (!groups.has(set)) groups.set(set, new Map());
+      const runs = groups.get(set);
+      const key = prefix + ':' + width;
+      if (!runs.has(key)) runs.set(key, {prefix, width, values: []});
+      runs.get(key).values.push(Number(digits));
+    }
+    const sets = [...groups.keys()].sort(compareUtf8);
+    const names = [...prefixes].sort(compareUtf8);
+    writeTable(w, generic, MAX_IDENTITIES, spend);
+    writeTable(w, sets, MAX_SETS, spend);
+    writeTable(w, names, MAX_PREFIXES, spend);
+    const indices = new Map(names.map((s, i) => [s, i]));
+    for (const set of sets) {
+      const runs = [...groups.get(set).values()].sort((a, b) => compareUtf8(a.prefix, b.prefix) || a.width - b.width);
+      check(runs.length <= MAX_RUNS_PER_SET, 'Too many numeric runs');
+      w.gamma(runs.length);
+      for (const run of runs) {
+        writeIndex(w, indices.get(run.prefix), names.length);
+        w.gamma(run.width + 1);
+        writeNumbers(w, run.values);
+      }
+    }
+  }
+
+  function decodeIdentitiesV7(d) {
+    const spend = identityBudget();
+    const ids = readTable(d, MAX_IDENTITIES, spend);
+    const sets = readTable(d, Math.min(MAX_SETS, MAX_IDENTITIES - ids.length), spend);
+    const prefixes = readTable(d, MAX_PREFIXES, spend);
+    check(sets.length ? prefixes.length : !prefixes.length, 'Invalid prefix table');
+    check(prefixes.every(prefix => !/[-0-9]/.test(prefix)), 'Invalid collector prefix');
+    for (const set of sets) {
+      const runs = d.gamma();
+      check(set && runs <= MAX_RUNS_PER_SET && runs <= MAX_IDENTITIES - ids.length, 'Invalid numeric runs');
+      let previous = -1;
+      for (let j = 0; j < runs; j++) {
+        const index = readIndex(d, prefixes.length), width = d.gamma() - 1;
+        const key = index * (MAX_NUMERIC_DIGITS + 1) + width;
+        check(key > previous && width !== 1 && width <= MAX_NUMERIC_DIGITS, 'Invalid number group');
+        previous = key;
+        const prefix = set + '-' + prefixes[index];
+        const bytes = canonicalUtf8(prefix, MAX_ID_BYTES).length;
+        for (const n of readNumbers(d, MAX_IDENTITIES - ids.length)) {
+          const digits = String(n);
+          check(!width || digits.length < width, 'Invalid padding');
+          const length = bytes + (width || digits.length);
+          check(length <= MAX_ID_BYTES, 'Card ID too long');
+          spend(length);
+          ids.push(prefix + digits.padStart(width, '0'));
+        }
+      }
+    }
+    ids.sort(compareUtf8);
+    check(ids.every((id, i) => /[^\p{Z}\t-\r\u001c-\u001f]/u.test(id) && (!i || ids[i - 1] !== id)),
+      'Blank or duplicate identity');
+    return ids;
+  }
+
+  function writePositions(w, total, positions) {
+    w.gamma(positions.length);
+    writeSubset(w, total, positions);
+  }
+
+  function writePalette(w, values, builtins, spend) {
+    const frequencies = new Map();
+    for (const value of values) frequencies.set(value, (frequencies.get(value) || 0) + 1);
+    const custom = [...frequencies.keys()].filter(v => !builtins.includes(v)).sort(compareUtf8);
+    const used = builtins.filter(v => frequencies.has(v)).concat(custom);
+    // Stable ties prefer the built-in order, then unsigned UTF-8.
+    const modal = used.reduce((a, b) => frequencies.get(a) >= frequencies.get(b) ? a : b);
+    const all = used.length === 1;
+    writeIndex(w, builtins.includes(modal) ? builtins.indexOf(modal) : builtins.length, builtins.length + 1);
+    w.bit(+all);
+    if (!all) for (const v of builtins) if (v !== modal) w.bit(+frequencies.has(v));
+    if (!all || custom.length) writeTable(w, custom, values.length, spend);
+    if (custom.includes(modal)) writeIndex(w, custom.indexOf(modal), custom.length);
+    if (all) return;
+    const others = used.filter(v => v !== modal);
+    const indices = new Map(others.map((v, i) => [v, i]));
+    const positions = [];
+    values.forEach((v, i) => { if (v !== modal) positions.push(i); });
+    writePositions(w, values.length, positions);
+    for (const i of positions) writeIndex(w, indices.get(values[i]), others.length);
+  }
+
+  function readPalette(d, size, builtins, spend) {
+    const symbol = readIndex(d, builtins.length + 1), all = d.bit();
+    const isCustom = symbol === builtins.length;
+    const others = all ? [] : builtins.filter((v, i) => i !== symbol && d.bit());
+    const custom = !all || isCustom ? readTable(d, size, spend) : [];
+    check(!custom.some(v => builtins.includes(v)) && (!isCustom || custom.length), 'Invalid custom palette');
+    const modal = isCustom ? custom[readIndex(d, custom.length)] : builtins[symbol];
+    for (const v of custom) if (v !== modal) others.push(v);
+    check(all ? !others.length : others.length > 0 && others.length < size, 'Invalid palette size');
+    const values = Array(size).fill(modal);
+    if (!all) {
+      const count = d.gamma();
+      check(count < size, 'Missing modal value');
+      for (const i of readSubset(d, size, count)) values[i] = others[readIndex(d, others.length)];
+    }
+    return values;
+  }
+
+  function writeTags(w, rows, spend) {
+    const columns = new Map();
+    rows.forEach((row, i) => {
+      for (const tag of row.variantTags) {
+        if (!columns.has(tag)) columns.set(tag, []);
+        columns.get(tag).push(i);
+      }
+    });
+    const products = [], other = [];
+    for (const tag of columns.keys()) {
+      const match = PRODUCT_TAG.exec(tag);
+      if (match) products.push(Number(match[1]));
+      else other.push(tag);
+    }
+    products.sort((a, b) => a - b);
+    w.gamma(products.length + 1);
+    let last = 0;
+    for (const n of products) {
+      let delta = n - last;
+      while (delta >= 128) {
+        w.fixed(128 + delta % 128, 8);
+        delta = Math.floor(delta / 128);
+      }
+      w.fixed(delta, 8);
+      last = n;
+    }
+    writeTable(w, other.sort(compareUtf8), MAX_TOTAL_TAGS - products.length, spend);
+    for (const tag of products.map(n => PRODUCT + n).concat(other)) {
+      const positions = columns.get(tag);
+      w.bit(+(positions.length === rows.length));
+      if (positions.length < rows.length) writePositions(w, rows.length, positions);
+    }
+  }
+
+  function readTags(d, size, spend) {
+    const count = d.gamma() - 1;
+    check(count <= MAX_TOTAL_TAGS, 'Too many products');
+    const tags = [];
+    let n = 0;
+    for (let i = 0; i < count; i++) {
+      for (let shift = 0; ; shift += 7) {
+        check(shift <= 35, 'Invalid product delta');
+        const byte = d.fixed(8);
+        n += (byte & 127) * 2 ** shift;
+        check(n <= 999999999999 && byte !== 0, 'Invalid product number');
+        if (byte < 128) break;
+      }
+      tags.push(PRODUCT + n);
+    }
+    for (const tag of readTable(d, MAX_TOTAL_TAGS - count, spend)) {
+      check(!PRODUCT_TAG.test(tag), 'Noncanonical product tag');
+      tags.push(tag);
+    }
+    const rows = Array.from({length:size}, () => []);
+    let total = 0;
+    for (const tag of tags) {
+      const all = d.bit(), length = all ? size : d.gamma();
+      total += length;
+      check(length <= size && total <= MAX_TOTAL_TAGS, 'Too many variant tags');
+      const positions = all ? null : readSubset(d, size, length);
+      for (let i = 0; i < length; i++) {
+        const row = rows[all ? i : positions[i]];
+        check(row.length < MAX_TAGS_PER_ROW, 'Too many tags on one row');
+        row.push(tag);
+      }
+    }
+    return rows;
+  }
+
+  function encodePhysicalRowsV7(w, counts, rows) {
+    const size = rows.length;
+    if (!size) return;
+    const spend = identityBudget();
+    function positions(values, predicate) {
+      const indices = [];
+      values.forEach((v, i) => { if (predicate(v)) indices.push(i); });
+      return indices;
+    }
+    const multiple = positions(counts, n => n > 1);
+    w.bit(+!multiple.length);
+    if (multiple.length) {
+      writePositions(w, counts.length, multiple);
+      for (const i of multiple) w.gamma(counts[i] - 1);
+    }
+    const copies = positions(rows, row => row.quantity > 1);
+    w.bit(+!copies.length);
+    if (copies.length) {
+      writePositions(w, size, copies);
+      for (const i of copies) w.gamma(rows[i].quantity - 1);
+    }
+    writePalette(w, rows.map(row => row.printingType), PRINTINGS_V7, spend);
+    const first = positions(rows, row => row.isFirstEdition);
+    w.bit(first.length ? 1 : 0);
+    if (first.length) {
+      w.bit(+(first.length === size));
+      if (first.length < size) writePositions(w, size, first);
+    }
+    const graded = positions(rows, row => row.isGraded);
+    w.bit(graded.length ? 1 : 0);
+    if (graded.length) {
+      writePositions(w, size, graded);
+      for (const i of graded) writeIndex(w, (rows[i].gradeScoreTenths ?? -1) + 1, 102);
+    }
+    writePalette(w, rows.map(row => row.rawCondition), CONDITION_VALUES, spend);
+    writeTags(w, rows, spend);
+  }
+
+  function decodePhysicalRowsV7(d, ids) {
+    if (!ids.length) return [];
+    const spend = identityBudget();
+    const counts = Array(ids.length).fill(1);
+    let size = ids.length;
+    if (!d.bit()) for (const i of readSubset(d, ids.length, d.gamma())) {
+      const extra = d.gamma();
+      size += extra;
+      check(size <= MAX_PHYSICAL_ROWS, 'Too many physical rows');
+      counts[i] += extra;
+    }
+    const quantities = Array(size).fill(1);
+    if (!d.bit()) for (const i of readSubset(d, size, d.gamma())) {
+      quantities[i] = d.gamma() + 1;
+      check(quantities[i] <= MAX_INT, 'Quantity overflow');
+    }
+    const printing = readPalette(d, size, PRINTINGS_V7, spend);
+    const first = Array(size).fill(false), graded = Array(size).fill(false), grades = Array(size).fill(null);
+    if (d.bit()) {
+      if (d.bit()) first.fill(true);
+      else for (const i of readSubset(d, size, d.gamma())) first[i] = true;
+    }
+    if (d.bit()) for (const i of readSubset(d, size, d.gamma())) {
+      graded[i] = true;
+      const score = readIndex(d, 102);
+      if (score) grades[i] = score - 1;
+    }
+    const conditions = readPalette(d, size, CONDITION_VALUES, spend);
+    const tags = readTags(d, size, spend);
+    const spendText = rowTextBudget();
+    const rows = [];
+    ids.forEach((cardId, j) => {
+      for (let n = 0; n < counts[j]; n++) {
+        const i = rows.length;
+        const row = {cardId, quantity:quantities[i], printingType:printing[i], isFirstEdition:first[i],
+          isGraded:graded[i], gradeScoreTenths:grades[i], rawCondition:conditions[i], variantTags:tags[i]};
+        spendText(row);
+        row.variantTags.sort(compareUtf8);
+        check(!n || comparePhysical(rows[i - 1], row) < 0, 'Noncanonical physical rows');
+        rows.push(row);
+      }
+    });
+    return rows;
+  }
+
+  function requireSchema(version) {
+    check(version === 6 || version === CURRENT_SCHEMA_VERSION,
+      'Unsupported share schema version ' + version + '. Update Miror to open this Sigil.');
+  }
+
+
   const AdaptiveIdentityCodec = {
+    CURRENT_SCHEMA_VERSION,
     encode(manifest, extensions = manifest.extensions ?? []) {
-      const { metadata, entries } = manifest;
-      const header = [77, 83, 1, 1, ...uleb(metadata.schemaVersion), ...uleb(metadata.catalogAssetVersion)];
+      const { metadata = {}, entries } = manifest;
+      const { catalogAssetVersion = 0 } = metadata;
+      const schemaVersion = metadata.schemaVersion === undefined ? CURRENT_SCHEMA_VERSION : metadata.schemaVersion;
+      requireSchema(schemaVersion);
+      check(Array.isArray(extensions) && extensions.length <= MAX_EXTENSIONS, 'Invalid share extension count');
+      const header = [77, 83, 1, 1, ...uleb(schemaVersion), ...uleb(catalogAssetVersion)];
       const byId = new Map();
       for (const row of normalizeRows(entries)) {
         if (!byId.has(row.cardId)) byId.set(row.cardId, []);
         byId.get(row.cardId).push(row);
       }
       const writer = new ArithmeticEncoder();
-      const ids = encodeIdentities(writer, [...byId.keys()]);
-      const variants = ids.map(id => byId.get(id));
-      encodePhysicalRows(writer, variants.map(rows => rows.length), variants.flat());
+      const ids = [...byId.keys()];
+      if (schemaVersion === 6) {
+        const variants = encodeIdentities(writer, ids).map(id => byId.get(id));
+        encodePhysicalRows(writer, variants.map(rows => rows.length), variants.flat());
+      } else {
+        encodeIdentitiesV7(writer, ids);
+        const variants = [...byId.values()];
+        encodePhysicalRowsV7(writer, variants.map(rows => rows.length), variants.flat());
+      }
       const core = writer.finish();
-      check(Array.isArray(extensions) && extensions.length <= MAX_EXTENSIONS, 'Invalid share extension count');
       const chunks = [header, uleb(core.length), core, uleb(extensions.length)];
       let previous = 0;
       let total = 0;
-      for (const { id, payload } of [...extensions].sort((a, b) => a.id - b.id)) {
-        check(id > previous, 'Extension IDs must be positive and unique');
+      for (const { id, payload } of extensions) {
+        check(id > previous, 'Extension IDs must be positive, unique and ascending');
         previous = id;
         check(payload.length <= MAX_EXTENSION_BYTES, 'Share extension is too large');
         total += payload.length;
@@ -1384,7 +1864,9 @@
       check(version === 1, 'Unsupported adaptive identity version ' + version);
       const type = cursor.read(1)[0];
       check(type === 1, 'Unsupported adaptive share type ' + type);
-      const metadata = { schemaVersion: cursor.uleb(), catalogAssetVersion: cursor.uleb() };
+      const schemaVersion = cursor.uleb();
+      requireSchema(schemaVersion);
+      const metadata = { schemaVersion, catalogAssetVersion: cursor.uleb() };
       const coreSize = cursor.uleb();
       check(coreSize > 0 && coreSize <= MAX_CORE_BYTES, 'Invalid core length');
       const core = cursor.read(coreSize);
@@ -1406,7 +1888,9 @@
       check(cursor.position === bytes.length, 'Trailing bytes after share payload');
 
       const decoder = new ArithmeticDecoder(core);
-      const entries = decodePhysicalRows(decoder, decodeIdentities(decoder));
+      const entries = schemaVersion === 6 ? decodePhysicalRows(decoder, decodeIdentities(decoder)) :
+        decodePhysicalRowsV7(decoder, decodeIdentitiesV7(decoder));
+      decoder.requireFinished();
       const manifest = { metadata, encodingMode: 'IDENTITY_ARITH_V1', entries };
       if (extensions.length) manifest.extensions = extensions;
       return manifest;
@@ -1446,6 +1930,21 @@
     const bytes = compressed.length < raw.length ? compressed : raw;
     const { shareCode, compatibleCode: compatCode, shareLink } = shareCodes('', bytes);
     return { bytes, shareCode, compatCode, shareLink };
+  }
+
+  // encodeShare pins a schema. For automatic selection a dictionary or
+  // transport limit may rule out just one candidate. Equal rune counts favor v6.
+  async function encodeBestShare(manifest) {
+    const {metadata = {}} = manifest;
+    if (metadata.schemaVersion !== undefined) requireSchema(metadata.schemaVersion);
+    const [legacy, current] = await Promise.allSettled([6, CURRENT_SCHEMA_VERSION].map(async schemaVersion => {
+      const encoded = await encodeShare({...manifest, metadata:{...metadata, schemaVersion}});
+      return {...encoded, schemaVersion};
+    }));
+    if (legacy.status === 'fulfilled' && (current.status === 'rejected' ||
+        legacy.value.shareCode.length <= current.value.shareCode.length)) return legacy.value;
+    if (current.status === 'rejected') throw current.reason;
+    return current.value;
   }
 
   async function decodeShare(input) {
@@ -1549,8 +2048,11 @@
 
   function compactShareManifest({metadata, encodingMode, entries, extensions}, resolve) {
     // Unknown extensions may refer to the original row order.
-    if (extensions?.length) return {metadata, encodingMode, entries, extensions};
-    return {metadata, encodingMode, entries:compactShareEntries(entries, resolve)};
+    if (extensions?.length || ![6, CURRENT_SCHEMA_VERSION].includes(metadata.schemaVersion)) {
+      return {metadata, encodingMode, entries, extensions};
+    }
+    return {metadata:{...metadata, schemaVersion:CURRENT_SCHEMA_VERSION}, encodingMode,
+      entries:compactShareEntries(entries, resolve)};
   }
 
   // Use the source order to recheck the last winner when a later snapshot
@@ -1570,16 +2072,18 @@
   // transport round trip, including quantities and all condition fields,
   // against the exact pruning decisions approved for those source rows.
   async function compactShare(decoded, resolve, previous = decoded) {
-    if (decoded.extensions?.length || decoded.metadata.schemaVersion !== 6) return decoded;
+    if (decoded.extensions?.length || ![6, CURRENT_SCHEMA_VERSION].includes(decoded.metadata.schemaVersion)) return decoded;
     const lean = compactShareManifest(decoded, resolve);
     const best = stillEquivalent(previous, decoded, lean, resolve) ? previous : decoded;
     if (best !== decoded && verifiedRows.get(best).rows.every((row, i) => !comparePhysical(row, lean.entries[i]))) {
       return best;
     }
-    const encoded = await encodeShare(lean);
-    if (encoded.shareCode.length >= best.shareCode.length && encoded.bytes.length >= best.bytes.length) return best;
+    const encoded = await encodeBestShare(lean);
+    const tied = encoded.shareCode.length === best.shareCode.length;
+    if (encoded.shareCode.length > best.shareCode.length ||
+        (tied && (encoded.schemaVersion !== 6 || best.metadata.schemaVersion === 6))) return best;
     const checked = await decodeShare(encoded.shareCode);
-    if (checked.metadata.schemaVersion !== decoded.metadata.schemaVersion ||
+    if (checked.metadata.schemaVersion !== encoded.schemaVersion ||
         checked.metadata.catalogAssetVersion !== decoded.metadata.catalogAssetVersion ||
         checked.entries.length !== decoded.entries.length) return best;
     const ordered = lean.entries.map((row, index) => ({row, index}))
@@ -1598,8 +2102,8 @@
   }
 
   const api = {
-    compactShareManifest, compactShareEntries, compactShare,
-    encodeShare, compress, ArithmeticEncoder, encodeIdentities, encodePhysicalRows,
+    CURRENT_SCHEMA_VERSION, compactShareManifest, compactShareEntries, compactShare,
+    encodeShare, encodeBestShare, compress, ArithmeticEncoder, encodeIdentities, encodePhysicalRows,
     decodeShare, extractMirorCodeFromInput, extractMirorCodeFromDeepLinkUri,
     isMirorShareLinkOrCode, toCompatibleCode, toShareCode, formatMirorShareLink, decompress,
     BaseNCodec, SigilCodeCodec, SafeCodeCodec, ShareManifestBinaryCodec, AdaptiveIdentityCodec,

@@ -1374,8 +1374,7 @@
           if (!current()) return
           const identities = binder === active ? view.identities : backgroundIdentities(source.entries,view)
           const resolve = shareResolver(identities, !!priceSnapshot)
-          const next = source.shareCode === SAMPLE ? source :
-            await MirorSigil.compactShare(source,resolve,binder === active ? view.best : source)
+          const next = await MirorSigil.compactShare(source,resolve,binder === active ? view.best : source)
           if (!current()) return
           const key = next.shareCode === binder.code && binder.key ? binder.key : await shareKey(next)
           if (!current()) return
@@ -1387,7 +1386,7 @@
           binder.tagCount = tagCount(source)
           binder.validated = evidenceVersion
           if (next.shareCode === binder.code && key === binder.key) continue
-          if (binder === active && key && key === binder.key && next.bytes.length >= view.best.bytes.length) continue
+          if (binder === active && key && key === binder.key && next.shareCode.length >= view.best.shareCode.length) continue
           setShare(binder,next,key)
           if (binder === active) {
             view.best = next
@@ -1526,7 +1525,7 @@
       if (binder && binder === active && decoded.shareCode === currentView.decoded.shareCode) {
         if ($('sheet').open) $('sheet').close()
         $('code').value = ''
-        if (key && key === binder.key && incoming.bytes.length < currentView.best.bytes.length) {
+        if (key && key === binder.key && incoming.shareCode.length < currentView.best.shareCode.length) {
           currentView.best = incoming
           setShare(binder,incoming,key)
           publishShare()
