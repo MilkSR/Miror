@@ -174,11 +174,28 @@ dialog::backdrop { background: #000b }
 #detail .art { width: min(100%, 38vh, 340px); margin: 0 auto 18px; touch-action: pan-y pinch-zoom }
 #detail img { object-fit: contain }
 #detail h2 { margin-bottom: 6px }
-#detail dl { font-size: 14px; margin: 16px 0; border-top: var(--line); padding-top: 9px }
+.priceBlock {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr);
+  gap: 6px 14px;
+  align-items: end;
+  border-block: var(--line);
+  padding-block: 13px;
+  margin-top: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.priceBlock strong { display: block; line-height: 1.25; letter-spacing: -.015em }
+.priceBlock small, .quoteStatus { color: var(--muted); font-size: 12px }
+.priceBlock small { display: block; margin-top: 3px }
+.priceLabels { text-align: right; text-wrap: balance }
+.unitPrice { font-size: 22px; color: #4ade80 }
+.priceBlock:has(.priceMetric:empty) .unitPrice { color: var(--muted); font-size: 17px }
+.quoteStatus { grid-column: 1/-1; display: flex; flex-wrap: wrap; column-gap: 4px }
+.quoteStatus .estimate { color: #f3cb93; text-wrap: balance }
+#detail dl { font-size: 14px; margin: 9px 0 16px }
 #detail dt { color: var(--muted); margin-right: 8px }
 #detail dd { margin: 0; font-weight: 600; text-align: right }
 #detail dl > div { display: flex; justify-content: space-between; padding: 4px 0 }
-#detail .quoteStatus { margin: -10px 0 16px; font-size: 12px; font-variant-numeric: tabular-nums }
 .tags { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 16px }
 .tags span { background: var(--bg); border-radius: 15px; padding: 3px 9px; font-size: 12px; max-width: 100% }
 .markets { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px }

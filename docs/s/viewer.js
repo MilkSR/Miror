@@ -189,7 +189,8 @@
   function fieldQuote(provider, key, currency) {
     const amount = key === 'p' ? provider.p?.[currency === 'USD' ? 0 : 1] : provider[key]
     if (!Number.isFinite(amount) || amount <= 0) return null
-    return {price:amount / 100, daily:provider.daily, live:!!provider.updated && !provider.daily,
+    return {price:amount / 100, key, metric:provider.metrics?.[key],
+      daily:provider.daily, live:!!provider.updated && !provider.daily,
       updated:provider.updated?.[currency]}
   }
 
@@ -335,7 +336,7 @@
         const type = typeTag.slice('variant:type:'.length)
         if (type !== printing) {
           const field = printingField(sources,products,first,type)
-          if (field) return estimate(field,'Market estimate')
+          if (field) return estimate(field)
         }
       }
     }
@@ -371,10 +372,10 @@
     // printing. Only use another edition when this market has no alternative.
     if (same.length) return estimate(ordinaryQuote(same, [], printing))
     const aggregate = aggregateEstimate(sources,currency,first,printing,products)
-    if (aggregate) return tags.length ? estimate(aggregate,'Market estimate') : aggregate
+    if (aggregate) return asPrinting(aggregate)
     const other = ordinaryQuote(products, [], printing) ||
       aggregateEstimate(sources,currency,!first,printing,products)
-    return estimate(other, 'Edition unconfirmed · Market estimate')
+    return estimate(other, 'Edition unconfirmed · Closest variant estimate')
   }
 
   function unitPrice(entry, prices, currency) {
@@ -402,7 +403,7 @@
     for (const key of keys) {
       const raw = source?.[key]
       const value = typeof raw === 'string' ? Number(raw) : raw
-      if (Number.isFinite(value) && value > 0 && value < limit) return value
+      if (Number.isFinite(value) && value > 0 && value < limit) return {price:value, metric:key}
     }
     return null
   }
@@ -418,13 +419,13 @@
     for (const [name, data] of Object.entries(source)) {
       if (!data || typeof data !== 'object' || ['url','unit','updated','updatedAt'].includes(name)) continue
       // A high listing on its own, or a five-figure ask without a market, is not a quote.
-      const price = metric(data, usdMetrics) || metric(data, usdAsks, 10000)
-      if (price) quotes.set(name.toLowerCase(), {price, product:data.productId ?? data.idProduct})
+      const quote = metric(data, usdMetrics) || metric(data, usdAsks, 10000)
+      if (quote) quotes.set(name.toLowerCase(), {...quote, product:data.productId ?? data.idProduct})
     }
     return quotes
   }
 
-  function cardmarketPrice(source, type) {
+  function cardmarketQuote(source, type) {
     if (!source || (source.unit && source.unit !== 'EUR')) return null
     if (type == null) return metric(source, eurMetrics)
     return metric(source, eurMetrics.flatMap(key =>
@@ -451,20 +452,25 @@
     const eur = data.pricing?.cardmarket
     const updated = {USD:updatedDate(usd), EUR:updatedDate(eur)}
     const products = {USD:[], EUR:[]}
-    const prices = {updated, products}
+    const prices = {updated, products, metrics:{}}
+    function addField(field, quote) {
+      if (prices[field] != null) return
+      prices[field] = quote.price * 100
+      prices.metrics[field] = quote.metric
+    }
     const aggregate = tcgPlayerQuotes(usd)
     // Kotlin falls back to the first normalized market when none of the
     // preferred keys exists, including new marketplace-specific printings.
     const ordered = [...usdOrder,...[...aggregate.keys()].sort()]
     for (const key of ordered) {
       const field = usdFields.get(key)
-      if (field && aggregate.has(key)) prices[field] ??= aggregate.get(key).price * 100
+      if (field && aggregate.has(key)) addField(field,aggregate.get(key))
     }
     if (aggregate.size && ![...aggregate.keys()].some(key => usdFields.has(key))) {
-      prices.m = aggregate.get(ordered.find(key => aggregate.has(key))).price * 100
+      addField('m',aggregate.get(ordered.find(key => aggregate.has(key))))
     }
-    const market = cardmarketPrice(eur) || cardmarketPrice(eur,'holo')
-    if (market) prices.a = market * 100
+    const market = cardmarketQuote(eur) || cardmarketQuote(eur,'holo')
+    if (market) addField(market.metric.endsWith('-holo') ? 'A' : 'a',market)
 
     const details = data.variants_detailed
     if (!Array.isArray(details)) return prices
@@ -486,19 +492,19 @@
         : [...(own(productKeys,type) || productKeys.other),...usdOrder,...[...quotes.keys()].sort()]
       const key = keys.find(k => quotes.has(k) && (first || !firstTag.test('variant:pricekey:' + k)))
       if (key) {
-        const {price,product} = quotes.get(key)
+        const {price,metric,product} = quotes.get(key)
         const attributes = [...tags,'variant:pricekey:' + tagPart(key)]
         const id = tagPart(product ?? '')
         if (id) attributes.push('variant:product:' + id)
         printingKeys.add(id + ':' + type)
-        offers.push({id, type, key, quote:{price, tags:attributes, live:true, updated:updatedDate(tcg) || updated.USD}})
+        offers.push({id, type, key, quote:{price, metric, tags:attributes, live:true, updated:updatedDate(tcg) || updated.USD}})
       }
       const cm = detail.pricing.cardmarket
-      const price = cardmarketPrice(cm,type)
-      if (price) {
+      const quote = cardmarketQuote(cm,type)
+      if (quote) {
         const attributes = tags.slice()
         if (cm.idProduct != null) attributes.push('variant:product:' + tagPart(cm.idProduct))
-        products.EUR.push({price, tags:attributes, live:true, updated:updatedDate(cm) || updated.EUR})
+        products.EUR.push({...quote, tags:attributes, live:true, updated:updatedDate(cm) || updated.EUR})
       }
     }
     for (const {id, type, key, quote} of offers) {
@@ -1964,15 +1970,71 @@
     $('detail').replaceChildren()
   }
 
+  const fieldLabels = {
+    n:'Normal', h:'Holo', r:'Reverse Holo', f:'1st Edition', F:'1st Edition Holo',
+    u:'Unlimited', l:'Unlimited Holo',
+    a:'Regular', t:'Regular', e:'Regular', A:'Holo', T:'Holo', E:'Holo'
+  }
+  const attributeLabels = {
+    normal:'Standard', holofoil:'Holo', reverse:'Reverse Holo', 'reverse-holofoil':'Reverse Holo',
+    pokeball:'Poké Ball', 'poke-ball':'Poké Ball', 'pok-ball':'Poké Ball', masterball:'Master Ball',
+    'pre-release':'Pre-Release', prerelease:'Pre-Release', '1999-2000-copyright':'1999-2000 Copyright',
+    '1999-2000':'1999-2000', gamestop:'GameStop', mcdonalds:"McDonald's"
+  }
+  const variantWords = {
+    pokemon:'Pokémon', poke:'Poké', ex:'ex', gx:'GX', vmax:'VMAX', vstar:'VSTAR', wotc:'WOTC', eb:'EB'
+  }
+  function variantAttribute(value) {
+    return own(attributeLabels,value) || value.replace(/^pok-mon-/, 'pokemon-')
+      .replace(/^(dusk|love|friend|quick)ball$/, '$1-ball').split('-')
+      .map(word => own(variantWords,word) || word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
+  }
+
+  // Label the selected product, never the saved printing. A Reverse Poké Ball
+  // can sell under "holofoil", and a Shadowless card under "unlimited".
+  function priceVariant(quote) {
+    // Shared amounts (p) and generic markets (m) identify no printing.
+    if (quote.key) return own(fieldLabels,quote.key) || ''
+    const tags = quote.tags.filter(tag => !firstTag.test(tag))
+    const values = key => tags.filter(tag => tag.startsWith('variant:' + key + ':'))
+      .map(tag => tag.split(':')[2]).filter(Boolean)
+    const key = quote.tags.find(tag => tag.startsWith('variant:pricekey:'))?.split(':')[2]
+    const type = values('type')[0] || aggregateTypes[usdFields.get(key)]?.[1]
+    const subtypes = [...values('edition'), ...values('subtype')]
+    if (firstEdition(quote)) subtypes.unshift('1st-edition')
+    else if (!subtypes.length && key?.startsWith('unlimited')) subtypes.push('unlimited')
+    const edition = subtypes.shift()
+    const sizes = values('size').filter(size => size !== 'standard').map(variantAttribute)
+    const printing = type && variantAttribute(type)
+    const base = [...sizes, edition && variantAttribute(edition), edition && printing === 'Standard' ? '' : printing]
+      .filter(Boolean).join(' ')
+    const extras = [...subtypes, ...values('foil'), ...values('stamp')].map(variantAttribute)
+    return [...new Set([base, ...extras].filter(Boolean))].join(' · ')
+  }
+
+  const metricLabels = {
+    avg:'Average Price', trend:'Trend Price', avg30:'30-Day Average', avg7:'7-Day Average',
+    avg1:'1-Day Average', midPrice:'Mid Price', mid:'Mid Price', lowPrice:'Low Price',
+    low:'Low Price', directLowPrice:'Direct Low', directLow:'Direct Low'
+  }
+  function priceMetric(quote) {
+    const metric = quote.metric?.replace(/-holo$/, '') || ({a:'avg', A:'avg', t:'trend', T:'trend'})[quote.key]
+    return own(metricLabels,metric) || 'Market Price'
+  }
+
   function renderQuote(row) {
     const detail = $('detail')
+    detail.querySelector('.priceVariant').textContent = row.quote ? priceVariant(row.quote) : ''
+    detail.querySelector('.priceMetric').textContent = row.quote ? priceMetric(row.quote) : ''
     detail.querySelector('.unitPrice').textContent = formatPrice(row)
     if (row.quantity > 1) {
       detail.querySelector('.rowTotal').textContent = formatPrice(row,row.quantity)
     }
     const date = priceDate(row)
-    detail.querySelector('.quoteStatus').textContent =
-      [priceSource(row), date && 'Updated ' + date, row.quote?.estimate].filter(Boolean).join(' · ')
+    const status = detail.querySelector('.quoteStatus')
+    status.hidden = !row.quote
+    status.textContent = [priceSource(row), date && 'Updated ' + date].filter(Boolean).join(' · ')
+    if (row.quote?.estimate) status.append(element('span','estimate',' · ' + row.quote.estimate))
   }
 
   function updatePosition(index) {
@@ -2000,13 +2062,20 @@
     title.id = 'cardTitle'
     const number = card.number ? '#' + card.number + (card.printed ? '/' + card.printed : '') : ''
     const subtitle = [card.setName,number,row.cardId].filter(Boolean).join(' · ')
+    const price = element('div','priceBlock')
+    price.setAttribute('aria-live','polite')
+    price.setAttribute('aria-atomic','true')
+    const amount = element('div')
+    amount.append(element('strong','unitPrice'),element('small','',source() + ' · each'))
+    const labels = element('div','priceLabels')
+    labels.append(element('strong','priceVariant'),element('small','priceMetric'))
+    price.append(amount,labels,element('p','quoteStatus'))
     const fields = element('dl')
     const details = [
       ['Printing', (row.isFirstEdition ? '1st Edition · ' : '') + (row.printingType || 'Standard')],
       ['Language', languages.get(row.lang)],
       ['Condition', condition(row) || 'Unspecified'],
-      ['Quantity', row.quantity],
-      [source() + ' · each', '', 'unitPrice']
+      ['Quantity', row.quantity]
     ]
     if (row.isGraded && row.rawCondition) details.splice(3,0,['Raw condition',row.rawCondition])
     if (row.quantity > 1) details.push(['Estimated total','','rowTotal'])
@@ -2015,8 +2084,6 @@
       line.append(element('dt','',key),element('dd',className,value))
       fields.append(line)
     }
-    const status = element('p','quoteStatus')
-    status.setAttribute('aria-live','polite')
     const tags = element('div','tags')
     for (const tag of row.variantTags) tags.append(element('span','',tag))
     tags.hidden = !row.variantTags.length
@@ -2030,7 +2097,7 @@
       link.rel = 'noopener noreferrer sponsored'
       markets.append(link)
     }
-    $('detail').replaceChildren(artwork(row,true),title,element('p','',subtitle),fields,status,tags,markets)
+    $('detail').replaceChildren(artwork(row,true),title,element('p','',subtitle),price,fields,tags,markets)
     renderQuote(row)
     inspectPrices(row, currentView)
     if (!inspector.open) {
