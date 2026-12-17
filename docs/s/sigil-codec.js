@@ -1464,8 +1464,6 @@
     return { ...manifest, bytes, ...shareCodes(code, bytes) };
   }
 
-  const printings = new Map([['normal', 'Standard'], ['holo', 'Holo'], ['reverse', 'Rev Holo']]);
-
   function sameResolution(a, b) {
     // Equal prices alone do not identify a product. Compare the selected
     // market rows, including their stamps, foils, IDs and price keys.
@@ -1475,6 +1473,7 @@
         (!x?.tags || x.tags.every((tag, i) => tag === y.tags[i])));
     }
     return a.first === b.first && a.lang === b.lang && sameQuote(a.usd, b.usd) && sameQuote(a.eur, b.eur) &&
+      sameQuote(a.catalogUsd, b.catalogUsd) && sameQuote(a.catalogEur, b.catalogEur) &&
       a.app.length === b.app.length && a.app.every((quote, i) => sameQuote(quote, b.app[i]));
   }
 
@@ -1493,9 +1492,8 @@
     const printing = entry.printingType ?? 'Standard';
     const normal = /^standard$/i.test(printing) ? 'normal' : /^holo$/i.test(printing) ? 'holo' :
       /^(?:rev|reverse) holo$/i.test(printing) ? 'reverse' : null;
-    // Even a standalone type can affect the edition or estimate badge.
-    const dropType = details.length > 0 && normal && printings.has(type) && (type === normal ||
-      (has(types[0]) && [original.usd, original.eur].some(q => q?.tags?.includes(types[0]))));
+    // Printing is a physical field. A conflicting type is independent evidence.
+    const dropType = details.length > 0 && type === normal;
 
     // Try dropping related hints together first. Removing just one of a
     // shared product and its type can change which printing the app selects.
@@ -1505,7 +1503,7 @@
       if (!details.length) return 0;
       if (tag.startsWith('variant:pricekey:') && has(tag)) return KEY;
       if (tag.startsWith('variant:product:') && !original.ambiguous && has(tag)) return PRODUCT;
-      if (/^variant:stamp:/.test(tag) && !/^variant:stamp:(?:1st-edition|first-edition|firstedition|staff|pre-release|worlds-.*)$/.test(tag) &&
+      if (tag === 'variant:stamp:30th-anniversary' &&
           original.variants.every(q => q.tags.includes(tag))) return STAMP;
       return 0;
     });
@@ -1519,8 +1517,7 @@
         return false;
       });
       if (size > saved) {
-        const printingType = (bits & TYPE) && type !== normal ? printings.get(type) : printing;
-        const candidate = {...entry, printingType, variantTags};
+        const candidate = {...entry, variantTags};
         if (!resolve || sameResolution(original, resolve(candidate))) {
           best = candidate;
           saved = size;
@@ -1563,7 +1560,7 @@
     const prior = verifiedRows.get(previous);
     return prior?.source === decoded && prior.rows.every((row, i) => {
       const original = decoded.entries[i], allowed = lean.entries[i];
-      return (row.printingType === original.printingType || row.printingType === allowed.printingType) &&
+      return row.printingType === original.printingType &&
         allowed.variantTags.every(tag => row.variantTags.includes(tag)) &&
         (!resolve || sameResolution(resolve(original), resolve(row)));
     });

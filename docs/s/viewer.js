@@ -1687,6 +1687,8 @@
       const first = firstEdition(row)
       return {
         usd:marketQuote(row,'USD'), eur:marketQuote(row,'EUR'), first, lang:row.lang,
+        // A recipient may have only the bundled catalog, without daily or live prices.
+        catalogUsd:priceQuote(row,card.prices,'USD'), catalogEur:priceQuote(row,card.prices,'EUR'),
         app:markets.map(offers => appProduct(row,offers)),
         details:daily.filter(q => firstEdition(q) === first),
         variants:all.filter(q => firstEdition(q) === first), ambiguous
