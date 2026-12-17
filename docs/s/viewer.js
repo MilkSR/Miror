@@ -653,6 +653,7 @@
   const sources = document.currentScript.dataset
   const catalogURL = new URL(sources.catalog, document.currentScript.src)
   let db, loading, upgrade, priceSnapshot
+  let snapshotPending = !!sources.prices
   const CHECKED = 'miror.sigil.checkedCatalog.v2'
   const CHECK_TTL = 15 * 60 * 1000
   const CHECK_DELAYS = [0, 2000, 10000]
@@ -791,21 +792,23 @@
         const response = await fetch(sources.prices, {signal:controller.signal, cache:'default', credentials:'omit'})
         if (!response.ok) {
           if (transientStatus(response.status)) continue
-          return
+          break
         }
         const next = await response.json()
-        if (!validPriceSnapshot(next)) return
+        if (!validPriceSnapshot(next)) break
         priceSnapshot = next
         break
       } catch (error) {
-        if (error instanceof SyntaxError) return
+        if (error instanceof SyntaxError) break
       } finally {
         clearTimeout(timer)
       }
     }
-    if (!priceSnapshot || !currentView) return
-    for (const card of currentView.identities.values()) mergeCardPrices(card)
-    patchPrices()
+    snapshotPending = false
+    if (!currentView) return
+    if (priceSnapshot) for (const card of currentView.identities.values()) mergeCardPrices(card)
+    recoverMissingPrices(currentView)
+    if (priceSnapshot || rows.some(row => row.price == null)) patchPrices()
   }
 
   function validCatalog(next) {
@@ -1156,7 +1159,9 @@
     USD:new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}),
     EUR:new Intl.NumberFormat('en-US',{style:'currency',currency:'EUR'})
   }
-  const format = value => value == null ? 'Unpriced' : money[currency].format(value)
+  const pendingPrice = row => row.price == null && (snapshotPending || row.card.recovering)
+  const formatPrice = (row, quantity = 1) => row.price != null ? money[currency].format(row.price * quantity) :
+    pendingPrice(row) ? 'Loading…' : 'Unpriced'
   const source = () => currency === 'USD' ? 'TCGplayer' : 'Cardmarket'
   const small = matchMedia('(max-width: 739px)')
   const inspector = $('inspector')
@@ -1176,7 +1181,8 @@
       notify('Session storage unavailable. Keep this page open to switch binders.')
     }
     try {
-      history.replaceState(null,'', '/s/' + (active ? '#' + active.code : ''))
+      const path = '/s/' + (active ? '#' + active.code : '')
+      if (location.pathname + location.search + location.hash !== path) history.replaceState(null,'',path)
     } catch {
       notify('Use Copy Link to share this binder.')
     }
@@ -1285,18 +1291,20 @@
         decoded.entries.some(entry => !own(db.cards, entry.cardId))
       if (checkNow) await checkForUpgrade()
       if (token !== operation) return
-      const code = decoded.sigilCode
+      const {compatibleCode:code, sigilCode, shareLink} = decoded
       const catalogData = db
       const {items, identities} = buildRows(decoded.entries, catalogData)
       if (priceSnapshot) for (const card of identities.values()) mergeCardPrices(card)
       let binder = binders.find(item => item.code === code)
       if (!binder) {
-        binder = {code,id:++serial,count:total(items)}
+        binder = {code,id:++serial}
         binders.push(binder)
       }
+      binder.count = total(items)
       currentView?.controller.abort()
       const controller = new AbortController()
-      const view = {controller, signal:controller.signal, identities, requests:new Map(), catalog:catalogData}
+      const view = {controller, signal:controller.signal, identities, requests:new Map(), catalog:catalogData,
+        sigilCode, shareLink}
       currentView = view
       active = binder
       rows = items
@@ -1308,9 +1316,10 @@
       $('title').textContent = 'Binder ' + active.id
       updateStats()
       $('openApp').setAttribute('href','miror://s#' + code)
-      $('copyCode').lastChild.textContent = code.startsWith('MIROR-COMPAT-1:') ? 'Copy Code' : 'Copy Sigil'
+      $('copyCode').lastChild.textContent = sigilCode ? 'Copy Sigil' : 'Copy Code'
       drawTabs()
       $('sortBy').value = 'set'
+      recoverMissingPrices(view)
       resetFilters()
       persist()
       window.scrollTo(0,0)
@@ -1339,23 +1348,23 @@
     const {name, number, shortId} = row.card
     tile.querySelector('strong.name').textContent = name
     tile.querySelector('small').textContent =
-      (number ? '#' + number : shortId) + ' · ' + format(row.price)
+      (number ? '#' + number : shortId) + ' · ' + formatPrice(row)
     tile.setAttribute('aria-label', [name,shortId,condition(row),row.printingType,
       row.isFirstEdition ? '1st Edition' : '',languages.get(row.lang),countLabel(row.quantity)].filter(Boolean).join(', '))
   }
 
-  const priceSource = row => row.price == null ? 'Unavailable' : row.quote?.daily ? 'Daily market snapshot' :
-    row.quote?.live ? 'Live TCGdex' : 'Catalog baseline'
+  const priceSource = row => pendingPrice(row) ? 'Loading prices' : row.price == null ? 'Unavailable' :
+    row.quote?.daily ? 'Daily market snapshot' : row.quote?.live ? 'Live TCGdex' : 'Catalog baseline'
   const priceDate = row => row.quote?.updated || ''
   function setPrice(row) {
-    const {dailyPrices, livePrices, merged, prices} = row.card
-    if (coversMarket(dailyPrices?.fresh, currency)) {
-      row.quote = priceQuote(row, dailyPrices, currency)
-      if (!row.quote && livePrices) row.quote = liveFallback(row, currency)
-    } else {
-      row.quote = priceQuote(row, merged || prices, currency)
-    }
+    row.quote = marketQuote(row,currency)
     row.price = row.quote?.price ?? null
+  }
+
+  function marketQuote(row, currency) {
+    const {dailyPrices, livePrices, merged, prices} = row.card
+    if (!coversMarket(dailyPrices?.fresh, currency)) return priceQuote(row, merged || prices, currency)
+    return priceQuote(row, dailyPrices, currency) || (livePrices ? liveFallback(row, currency) : null)
   }
 
   function applyPrices(card, prices) {
@@ -1406,20 +1415,58 @@
     if (movedFocus) ensureTile(movedFocus)?.focus({preventScroll:true})
   }
 
-  async function inspectPrices(row, view) {
+  // Stamped products can lack any usable catalog quote. If the daily file
+  // fails or omits the specific variant in both markets, recover it without
+  // a click per card. Bound both concurrency and traffic for large binders.
+  const MAX_PRICE_RECOVERIES = 48
+  const PRICE_WORKERS = 3
+  function recoverMissingPrices(view) {
+    if (snapshotPending || !sources.prices) return
+    const missing = new Set()
+    for (const row of rows) {
+      const {card} = row
+      if (card.missing || card.livePrices || missing.has(card) ||
+          !row.tags.some(tag => tag.startsWith('variant:product:'))) continue
+      if (marketQuote(row,'USD') || marketQuote(row,'EUR')) continue
+      card.recovering = true
+      missing.add(card)
+      if (missing.size === MAX_PRICE_RECOVERIES) break
+    }
+    const queue = missing.values()
+    async function worker() {
+      for (const card of queue) {
+        if (view.signal.aborted) return
+        if (card.recovering) await requestCardPrices(card,view)
+      }
+    }
+    for (let i = 0; i < Math.min(PRICE_WORKERS,missing.size); i++) worker()
+  }
+
+  function inspectPrices(row, view) {
     const {card} = row
-    const id = card.cardId
-    if (card.inspected && (row.price != null || card.missing || priceRequests.has(id))) return
+    if (card.inspected && (row.price != null || card.missing || priceRequests.has(card.cardId))) return
     if (card.dailyPrices && row.price != null) return
-    card.inspected = true
     if (card.missing) {
+      card.inspected = true
       // If still pending, applyLiveMetadata will finish the update.
       if (card.metadataPrices) applyPrices(card, card.metadataPrices)
       return
     }
+    requestCardPrices(card,view)
+  }
+
+  async function requestCardPrices(card, view) {
+    const id = card.cardId
+    card.inspected = true
     if (!priceRequests.has(id)) priceRequests.set(id, fetchPrices(id))
     const result = await priceRequests.get(id)
-    if (!result || view.signal.aborted || view !== currentView) return
+    if (view.signal.aborted || view !== currentView) return
+    const recovering = card.recovering
+    card.recovering = false
+    if (!result) {
+      if (recovering) patchPrices(card)
+      return
+    }
     if (result.art && (!card.small || !card.large)) {
       card.small ||= result.art + '/low.webp'
       card.large ||= result.art + '/high.webp'
@@ -1556,9 +1603,11 @@
   function updateValue() {
     const priced = visible.filter(row => row.price != null)
     const estimate = priced.reduce((sum,row) => sum + row.price * row.quantity,0)
-    const unpriced = total(visible) - total(priced)
-    $('value').replaceChildren(element('span','','Est. Value: ' + (priced.length ? format(estimate) : 'Unavailable')),
-      element('small','',source() + (unpriced ? ' · ' + unpriced + ' unpriced' : '')))
+    const pending = total(visible.filter(pendingPrice))
+    const unpriced = total(visible) - total(priced) - pending
+    const amount = priced.length ? money[currency].format(estimate) : pending ? 'Loading…' : 'Unavailable'
+    const status = (pending ? ' · ' + pending + ' loading' : '') + (unpriced ? ' · ' + unpriced + ' unpriced' : '')
+    $('value').replaceChildren(element('span','','Est. Value: ' + amount),element('small','',source() + status))
     $('valueBar').hidden = !visible.length
   }
 
@@ -1571,9 +1620,9 @@
 
   function renderQuote(row) {
     const detail = $('detail')
-    detail.querySelector('.unitPrice').textContent = format(row.price)
+    detail.querySelector('.unitPrice').textContent = formatPrice(row)
     if (row.quantity > 1) {
-      detail.querySelector('.rowTotal').textContent = format(row.price == null ? null : row.price * row.quantity)
+      detail.querySelector('.rowTotal').textContent = formatPrice(row,row.quantity)
     }
     const date = priceDate(row)
     detail.querySelector('.quoteStatus').textContent = priceSource(row) + (date ? ' · Updated ' + date : '')
@@ -1758,8 +1807,8 @@
   document.addEventListener('visibilitychange',() => {
     if (document.hidden) clearTimeout(installTimeout)
   })
-  $('copyLink').onclick = () => copy(MirorSigil.formatMirorShareLink(active.code),'Link')
-  $('copyCode').onclick = () => copy(active.code,active.code.startsWith('Miror:') ? 'Sigil' : 'Compatible Code')
+  $('copyLink').onclick = () => copy(currentView.shareLink,'Link')
+  $('copyCode').onclick = () => copy(currentView.sigilCode || active.code,currentView.sigilCode ? 'Sigil' : 'Compatible Code')
   $('loader').onsubmit = event => {
     event.preventDefault()
     openCode($('code').value)
@@ -1814,9 +1863,18 @@
     try {
       const saved = JSON.parse(sessionStorage.getItem(STORAGE))
       if (Array.isArray(saved?.binders)) {
-        binders = saved.binders.filter(b => b && typeof b.code === 'string' &&
-          Number.isSafeInteger(b.id) && Number.isSafeInteger(b.count))
-        serial = binders.reduce((n,b) => Math.max(n,b.id),Number.isSafeInteger(saved.serial) ? saved.serial : 0)
+        // Older tabs stored Sigils. Keep one transport per binder and preserve
+        // the selected tab's number if a session contains both spellings.
+        const unique = new Map()
+        serial = Number.isSafeInteger(saved.serial) ? saved.serial : 0
+        for (const tab of saved.binders) {
+          if (typeof tab?.code !== 'string' || !Number.isSafeInteger(tab.id) || !Number.isSafeInteger(tab.count)) continue
+          serial = Math.max(serial,tab.id)
+          let code
+          try { code = MirorSigil.toCompatibleCode(tab.code) } catch { continue }
+          if (!unique.has(code) || tab.id === saved.current) unique.set(code,{code,id:tab.id,count:tab.count})
+        }
+        binders = [...unique.values()]
         last = binders.find(b => b.id === saved.current) || binders[0]
       }
     } catch { /* Storage can be unavailable in private browsing. */ }

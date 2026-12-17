@@ -142,12 +142,16 @@
     return bytes;
   }
 
-  function brandedCode(bytes) {
-    check(bytes.length <= MAX_COMPAT_CHARS, 'Sigil Code is too long');
+  function withChecksum(bytes) {
     const payload = new Uint8Array(bytes.length + 4);
     payload.set(bytes);
     new DataView(payload.buffer).setUint32(bytes.length, crc32(bytes), true);
-    return 'Miror:' + BaseNCodec.encode(payload);
+    return payload;
+  }
+
+  function brandedCode(bytes) {
+    check(bytes.length <= MAX_COMPAT_CHARS, 'Sigil Code is too long');
+    return 'Miror:' + BaseNCodec.encode(withChecksum(bytes));
   }
 
   const SigilCodeCodec = {
@@ -172,6 +176,24 @@
   const COMPAT_PREFIX = 'MIROR-COMPAT-1:';
   const BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
   const SafeCodeCodec = {
+    encode(bytes) {
+      const length = COMPAT_PREFIX.length + Math.ceil((bytes.length + 4) * 4 / 3);
+      check(length <= MAX_COMPAT_CHARS, 'Compatible Code is too long');
+      let code = COMPAT_PREFIX;
+      let buffer = 0;
+      let bits = 0;
+      for (const byte of withChecksum(bytes)) {
+        buffer = (buffer << 8) | byte;
+        bits += 8;
+        while (bits >= 6) {
+          bits -= 6;
+          code += BASE64URL[(buffer >>> bits) & 63];
+        }
+      }
+      if (bits) code += BASE64URL[(buffer << (6 - bits)) & 63];
+      return code;
+    },
+
     decode(code) {
       check(code.length <= MAX_COMPAT_CHARS, 'Compatible Code is too long');
       const text = code.trim();
@@ -427,8 +449,20 @@
     return findCandidate(input) !== null;
   }
 
+  const SHARE_ORIGIN = 'https://miror.dog';
+  const SHARE_PAGE = SHARE_ORIGIN + '/s/';
+
+  function decodeTransport(code) {
+    const codec = code.startsWith(COMPAT_PREFIX) ? SafeCodeCodec : SigilCodeCodec;
+    return codec.decode(code);
+  }
+
+  function toCompatibleCode(code) {
+    return SafeCodeCodec.encode(decodeTransport(code.trim()));
+  }
+
   function formatMirorShareLink(code) {
-    return 'https://miror.dog/s/#' + code.trim();
+    return SHARE_PAGE + '#' + toCompatibleCode(code);
   }
 
   const TOO_LARGE = 'Share envelope is too large';
@@ -959,22 +993,28 @@
   }
 
   async function decodeShare(input) {
+    // A pasted fragment, query or /s/ path is relative to the viewer. Keep
+    // platform URI recognition strict and never resolve a supplied authority.
+    if (validInput(input)) {
+      const text = input.trimStart();
+      if (/^[?#]/.test(text)) input = SHARE_PAGE + text;
+      else if (/^\/s[/?#]/.test(text)) input = SHARE_ORIGIN + text;
+    }
     const candidate = resolveCandidate(findCandidate(input));
     check(candidate, 'Paste a Miror Sigil, Compatible Code or share link.');
     const {code} = candidate;
-    const codec = code.startsWith(COMPAT_PREFIX) ? SafeCodeCodec : SigilCodeCodec;
-    const bytes = candidate.bytes ?? codec.decode(code);
+    const bytes = candidate.bytes ?? decodeTransport(code);
     const manifest = await decodeManifestPayload(bytes);
-    // Compatible Codes have a higher transport limit. Keep a validated
-    // original if conversion would produce a Sigil the app cannot read.
+    // Preserve the original wire representation, including compression and extensions.
+    const compatibleCode = SafeCodeCodec.encode(bytes);
     const branded = code.startsWith('Miror:') ? code.normalize('NFC') : brandedCode(bytes);
-    const sigilCode = branded.length <= MAX_SIGIL_CHARS ? branded : code;
-    return { ...manifest, bytes, sigilCode, shareLink: formatMirorShareLink(sigilCode) };
+    const sigilCode = branded.length <= MAX_SIGIL_CHARS ? branded : null;
+    return { ...manifest, bytes, sigilCode, compatibleCode, shareLink: SHARE_PAGE + '#' + compatibleCode };
   }
 
   const api = {
     decodeShare, extractMirorCodeFromInput, extractMirorCodeFromDeepLinkUri,
-    isMirorShareLinkOrCode, formatMirorShareLink, decompress,
+    isMirorShareLinkOrCode, toCompatibleCode, formatMirorShareLink, decompress,
     BaseNCodec, SigilCodeCodec, SafeCodeCodec, ShareManifestBinaryCodec, AdaptiveIdentityCodec,
     PRACTICAL_V1_SYMBOLS, MAX_ENVELOPE_BYTES
   };
