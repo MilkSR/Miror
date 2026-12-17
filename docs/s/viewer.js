@@ -116,6 +116,7 @@
 
   const marketTag = /^variant:(product|pricekey):/
   const firstTag = /^variant:(?:stamp|pricekey):(?:1st-edition|first-edition|firstedition)(?:-?holofoil)?$/
+  const setStamp = /^variant:stamp:(?:set-logo|\d+(?:st|nd|rd|th)-(?:anniversary|celebration))$/
   const firstEdition = entry => !!entry.isFirstEdition || !!entry.tags?.some(tag => firstTag.test(tag))
   const hasOtherStamp = entry => entry.tags?.some(tag => tag.startsWith('variant:stamp:') && !firstTag.test(tag))
   function physicalKey(quote) {
@@ -227,9 +228,14 @@
     if (!daily && !products.length) {
       return (!first && fieldQuote(prices, 'p', currency)) || aggregateEstimate(entry, prices, currency)
     }
-    const eligible = products.filter(v => firstEdition(v) === first && !hasOtherStamp(v) &&
+    const regular = products.filter(v => firstEdition(v) === first &&
       v.tags.every(t => !t.startsWith('variant:size:') || t === 'variant:size:standard') &&
       v.tags.every(t => !t.startsWith('variant:subtype:') || t === 'variant:subtype:unlimited'))
+    // Some sets stamp every card. Never infer promotional stamps or let a
+    // set stamp displace an unstamped printing, even when it costs less.
+    const unstamped = regular.filter(v => !hasOtherStamp(v))
+    const eligible = unstamped.length ? unstamped : regular.filter(v =>
+      v.tags.every(t => !t.startsWith('variant:stamp:') || firstTag.test(t) || setStamp.test(t)))
     // A foil can be the card's only finish (e.g. Rainbow). Never let a
     // cheaper chase foil displace a regular printing.
     const plain = eligible.filter(v => !v.tags.some(t => t.startsWith('variant:foil:')))
@@ -310,6 +316,14 @@
       const unlimited = 'variant:subtype:unlimited|'
       const alternate = key.startsWith(unlimited) ? key.slice(unlimited.length) : unlimited + key
       variants = products.filter(v => physicalKey(v) === alternate)
+      // Automatic saves can omit a set stamp. Ignore only that mark, and
+      // only if this edition has no unstamped printing.
+      if (!variants.length && !stamped && products.every(v => firstEdition(v) || hasOtherStamp(v))) {
+        variants = products.filter(v => {
+          const plain = physicalKey({...v, tags:v.tags.filter(t => !setStamp.test(t))})
+          return plain === key || plain === alternate
+        })
+      }
     }
     if (key && !variants.length) {
       // Legacy catalogs can store a single shared price. Preserve sparse
@@ -652,6 +666,7 @@
 
   const sources = document.currentScript.dataset
   const catalogURL = new URL(sources.catalog, document.currentScript.src)
+  const pricesURL = sources.prices && new URL(sources.prices, document.currentScript.src)
   let db, loading, upgrade, priceSnapshot
   let snapshotPending = !!sources.prices
   const CHECKED = 'miror.sigil.checkedCatalog.v2'
@@ -783,32 +798,47 @@
 
   const transientStatus = status => status === 408 || status === 429 || status >= 500
 
-  async function loadPriceSnapshot() {
-    if (!sources.prices) return
-    for (let attempt = 0; attempt < 2; attempt++) {
+  async function fetchPriceSnapshot(url, attempts) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 15000)
       try {
-        const response = await fetch(sources.prices, {signal:controller.signal, cache:'default', credentials:'omit'})
+        const response = await fetch(url, {signal:controller.signal, cache:'default', credentials:'omit'})
         if (!response.ok) {
           if (transientStatus(response.status)) continue
           break
         }
         const next = await response.json()
-        if (!validPriceSnapshot(next)) break
-        priceSnapshot = next
-        break
+        return validPriceSnapshot(next) ? next : null
       } catch (error) {
         if (error instanceof SyntaxError) break
       } finally {
         clearTimeout(timer)
       }
     }
-    snapshotPending = false
+    return null
+  }
+
+  function applyPriceSnapshot(snapshot) {
+    priceSnapshot = snapshot
     if (!currentView) return
     if (priceSnapshot) for (const card of currentView.identities.values()) mergeCardPrices(card)
     recoverMissingPrices(currentView)
     if (priceSnapshot || rows.some(row => row.price == null)) patchPrices()
+  }
+
+  async function loadPriceSnapshot() {
+    if (!pricesURL) return
+    const local = await fetchPriceSnapshot(pricesURL, 1)
+    // Only the same-origin request gates recovery. The optional daily
+    // upgrade may be slow or unreachable on filtered networks.
+    snapshotPending = false
+    applyPriceSnapshot(local)
+    if (!sources.pricesUpgrade) return
+    const next = await fetchPriceSnapshot(sources.pricesUpgrade, 2)
+    if (next && (!local || (next.updated.USD >= local.updated.USD && next.updated.EUR >= local.updated.EUR))) {
+      applyPriceSnapshot(next)
+    }
   }
 
   function validCatalog(next) {
@@ -881,47 +911,55 @@
     return path.slice(last + 1).includes('.') ? path.slice(0,last) : path
   }
 
-  // Share one English lookup across printings and currencies. A transient
-  // failure can be retried on a later visit to an unpriced row.
+  const priceQueue = []
+  const lookupQueue = []
+  let running = 0
+  function acquireSlot(queue) {
+    if (running >= 6) return new Promise(resolve => queue.push(resolve))
+    running++
+  }
+
+  // Hand the slot directly to a waiter, giving prices priority over art.
+  function releaseSlot() {
+    const next = priceQueue.shift() || lookupQueue.shift()
+    if (next) next()
+    else running--
+  }
+
   const priceRequests = new Map()
   async function fetchPrices(id) {
+    await acquireSlot(priceQueue)
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 6000)
+    const timeout = setTimeout(() => controller.abort(), 12000)
     try {
       const remote = priceRemoteId(id, db.setIdMap)
       if (!remote || remote === '.' || remote === '..' || remote.length > 512) return null
       const url = 'https://api.tcgdex.net/v2/en/cards/' + encodeURIComponent(remote)
       const response = await fetch(url, {signal:controller.signal, credentials:'omit', cache:'no-store'})
-      if (!response.ok) {
-        if (transientStatus(response.status)) priceRequests.delete(id)
-        return null
-      }
+      if (!response.ok) return null
       const data = await response.json()
       if (data.id != null && String(data.id).toLowerCase() !== remote.toLowerCase()) return null
       return {prices:livePrices(data), art:imageBase(data.image)}
     } catch {
-      priceRequests.delete(id)
       return null
     } finally {
       clearTimeout(timeout)
+      releaseSlot()
     }
   }
 
   const live = new Map()
-  const waiting = []
-  let running = 0
-  // Limit metadata and localized art requests together. Hand off a slot
-  // directly to the next waiter so an arriving request cannot take it twice.
   async function lookup(cardId, lang, signal) {
-    if (running >= 6) await new Promise(resolve => waiting.push(resolve))
-    else running++
+    await acquireSlot(lookupQueue)
     const controller = new AbortController()
     const abort = () => controller.abort()
     signal?.addEventListener('abort', abort, {once:true})
     const timeout = setTimeout(abort, 20000)
     try {
       if (signal?.aborted) return null
-      for (const remote of candidateRemoteCardIds(cardId, db.setIdMap)) {
+      const preferred = priceRemoteId(cardId, db.setIdMap)
+      const candidates = new Set([preferred, ...candidateRemoteCardIds(cardId, db.setIdMap)])
+      for (const remote of candidates) {
         if (!remote || remote === '.' || remote === '..' || remote.length > 512) continue
         const url = 'https://api.tcgdex.net/v2/' + lang + '/cards/' + encodeURIComponent(remote)
         const response = await fetch(url, {signal:controller.signal, credentials:'omit'})
@@ -930,7 +968,8 @@
         const data = await response.json()
         if (data.id != null && String(data.id).toLowerCase() !== remote.toLowerCase()) continue
         const art = imageBase(data.image)
-        if (!art && lang !== 'en') continue
+        // A matching record can lack localized art (e.g. 30th-c-009).
+        // Cache the match and let artwork use the catalog image.
         if (!art && !data.name) continue
         return {art, data}
       }
@@ -939,8 +978,7 @@
     } finally {
       clearTimeout(timeout)
       signal?.removeEventListener('abort', abort)
-      if (waiting.length) waiting.shift()()
-      else running--
+      releaseSlot()
     }
     return null
   }
@@ -1181,8 +1219,8 @@
       notify('Session storage unavailable. Keep this page open to switch binders.')
     }
     try {
-      const path = '/s/' + (active ? '#' + active.code : '')
-      if (location.pathname + location.search + location.hash !== path) history.replaceState(null,'',path)
+      const url = new URL('/s/' + (active ? '#' + active.code : ''), location.href)
+      if (url.href !== location.href) history.replaceState(null,'',url)
     } catch {
       notify('Use Copy Link to share this binder.')
     }
@@ -1291,7 +1329,7 @@
         decoded.entries.some(entry => !own(db.cards, entry.cardId))
       if (checkNow) await checkForUpgrade()
       if (token !== operation) return
-      const {compatibleCode:code, sigilCode, shareLink} = decoded
+      const {shareCode:code, sigilCode, shareLink} = decoded
       const catalogData = db
       const {items, identities} = buildRows(decoded.entries, catalogData)
       if (priceSnapshot) for (const card of identities.values()) mergeCardPrices(card)
@@ -1422,24 +1460,34 @@
   const PRICE_WORKERS = 3
   function recoverMissingPrices(view) {
     if (snapshotPending || !sources.prices) return
-    const missing = new Set()
+    // A late upgrade can fill gaps while recovery is running. Rebuild only
+    // the waiting list and keep one worker limit and request budget per view.
+    const jobs = view.recovery ??= {queue:[], active:0, started:0}
+    for (const card of jobs.queue) card.recovering = false
+    jobs.queue.length = 0
     for (const row of rows) {
+      if (jobs.started + jobs.queue.length >= MAX_PRICE_RECOVERIES) break
       const {card} = row
-      if (card.missing || card.livePrices || missing.has(card) ||
+      if (card.missing || card.inspected || card.recovering ||
           !row.tags.some(tag => tag.startsWith('variant:product:'))) continue
       if (marketQuote(row,'USD') || marketQuote(row,'EUR')) continue
       card.recovering = true
-      missing.add(card)
-      if (missing.size === MAX_PRICE_RECOVERIES) break
+      jobs.queue.push(card)
     }
-    const queue = missing.values()
     async function worker() {
-      for (const card of queue) {
-        if (view.signal.aborted) return
-        if (card.recovering) await requestCardPrices(card,view)
+      jobs.active++
+      try {
+        while (jobs.queue.length && !view.signal.aborted) {
+          const card = jobs.queue.shift()
+          if (!card.recovering) continue
+          jobs.started++
+          await requestCardPrices(card,view)
+        }
+      } finally {
+        jobs.active--
       }
     }
-    for (let i = 0; i < Math.min(PRICE_WORKERS,missing.size); i++) worker()
+    for (let i = jobs.active; i < PRICE_WORKERS && jobs.queue.length; i++) worker()
   }
 
   function inspectPrices(row, view) {
@@ -1458,7 +1506,14 @@
   async function requestCardPrices(card, view) {
     const id = card.cardId
     card.inspected = true
-    if (!priceRequests.has(id)) priceRequests.set(id, fetchPrices(id))
+    // Share in-flight work and successful results across variants. A failed
+    // lookup must be retryable even if the requesting tab has since closed.
+    if (!priceRequests.has(id)) {
+      priceRequests.set(id, fetchPrices(id).then(result => {
+        if (!result) priceRequests.delete(id)
+        return result
+      }))
+    }
     const result = await priceRequests.get(id)
     if (view.signal.aborted || view !== currentView) return
     const recovering = card.recovering
@@ -1808,7 +1863,7 @@
     if (document.hidden) clearTimeout(installTimeout)
   })
   $('copyLink').onclick = () => copy(currentView.shareLink,'Link')
-  $('copyCode').onclick = () => copy(currentView.sigilCode || active.code,currentView.sigilCode ? 'Sigil' : 'Compatible Code')
+  $('copyCode').onclick = () => copy(active.code,currentView.sigilCode ? 'Sigil' : 'Compatible Code')
   $('loader').onsubmit = event => {
     event.preventDefault()
     openCode($('code').value)
@@ -1863,15 +1918,15 @@
     try {
       const saved = JSON.parse(sessionStorage.getItem(STORAGE))
       if (Array.isArray(saved?.binders)) {
-        // Older tabs stored Sigils. Keep one transport per binder and preserve
-        // the selected tab's number if a session contains both spellings.
+        // Older tabs can contain either spelling. Merge equivalent codes
+        // while preserving the selected tab's number.
         const unique = new Map()
         serial = Number.isSafeInteger(saved.serial) ? saved.serial : 0
         for (const tab of saved.binders) {
           if (typeof tab?.code !== 'string' || !Number.isSafeInteger(tab.id) || !Number.isSafeInteger(tab.count)) continue
           serial = Math.max(serial,tab.id)
           let code
-          try { code = MirorSigil.toCompatibleCode(tab.code) } catch { continue }
+          try { code = MirorSigil.toShareCode(tab.code) } catch { continue }
           if (!unique.has(code) || tab.id === saved.current) unique.set(code,{code,id:tab.id,count:tab.count})
         }
         binders = [...unique.values()]

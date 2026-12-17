@@ -461,8 +461,22 @@
     return SafeCodeCodec.encode(decodeTransport(code.trim()));
   }
 
+  // Keep the original wire bytes, including compression and extensions. The
+  // limit applies to the full Sigil before browsers escape its URL fragment.
+  function shareCodes(code, bytes = decodeTransport(code)) {
+    const branded = code.startsWith('Miror:') ? code.normalize('NFC') : brandedCode(bytes);
+    const sigilCode = branded.length <= MAX_SIGIL_CHARS ? branded : null;
+    const compatibleCode = SafeCodeCodec.encode(bytes);
+    const shareCode = sigilCode ?? compatibleCode;
+    return {sigilCode, compatibleCode, shareCode, shareLink: SHARE_PAGE + '#' + shareCode};
+  }
+
+  function toShareCode(code) {
+    return shareCodes(code.trim()).shareCode;
+  }
+
   function formatMirorShareLink(code) {
-    return SHARE_PAGE + '#' + toCompatibleCode(code);
+    return shareCodes(code.trim()).shareLink;
   }
 
   const TOO_LARGE = 'Share envelope is too large';
@@ -1005,16 +1019,12 @@
     const {code} = candidate;
     const bytes = candidate.bytes ?? decodeTransport(code);
     const manifest = await decodeManifestPayload(bytes);
-    // Preserve the original wire representation, including compression and extensions.
-    const compatibleCode = SafeCodeCodec.encode(bytes);
-    const branded = code.startsWith('Miror:') ? code.normalize('NFC') : brandedCode(bytes);
-    const sigilCode = branded.length <= MAX_SIGIL_CHARS ? branded : null;
-    return { ...manifest, bytes, sigilCode, compatibleCode, shareLink: SHARE_PAGE + '#' + compatibleCode };
+    return { ...manifest, bytes, ...shareCodes(code, bytes) };
   }
 
   const api = {
     decodeShare, extractMirorCodeFromInput, extractMirorCodeFromDeepLinkUri,
-    isMirorShareLinkOrCode, toCompatibleCode, formatMirorShareLink, decompress,
+    isMirorShareLinkOrCode, toCompatibleCode, toShareCode, formatMirorShareLink, decompress,
     BaseNCodec, SigilCodeCodec, SafeCodeCodec, ShareManifestBinaryCodec, AdaptiveIdentityCodec,
     PRACTICAL_V1_SYMBOLS, MAX_ENVELOPE_BYTES
   };
