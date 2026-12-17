@@ -115,10 +115,9 @@
   }
 
   const marketTag = /^variant:(product|pricekey):/
-  const firstTag = /^variant:(?:stamp|pricekey):(?:1st-edition|first-edition|firstedition)(?:-?holofoil)?$/
+  const firstTag = /^variant:(?:stamp|pricekey|edition|subtype):(?:1st-edition|first-edition|firstedition)(?:-?holofoil)?$/
   const setStamp = /^variant:stamp:(?:set-logo|\d+(?:st|nd|rd|th)-(?:anniversary|celebration))$/
   const firstEdition = entry => !!entry.isFirstEdition || !!entry.tags?.some(tag => firstTag.test(tag))
-  const hasOtherStamp = entry => entry.tags?.some(tag => tag.startsWith('variant:stamp:') && !firstTag.test(tag))
   function physicalKey(quote) {
     const attributes = quote.tags.filter(tag => !marketTag.test(tag) && !firstTag.test(tag))
     if (firstEdition(quote)) attributes.push('variant:stamp:1st-edition')
@@ -187,11 +186,9 @@
   }
 
   // Keep the date and source of the field that supplied the price.
-  function fieldQuote(prices, key, currency) {
-    const provider = prices.fresh || prices
+  function fieldQuote(provider, key, currency) {
     const amount = key === 'p' ? provider.p?.[currency === 'USD' ? 0 : 1] : provider[key]
-    if (amount == null && prices.baseline) return fieldQuote(prices.baseline, key, currency)
-    if (typeof amount !== 'number') return null
+    if (!Number.isFinite(amount) || amount <= 0) return null
     return {price:amount / 100, daily:provider.daily, live:!!provider.updated && !provider.daily,
       updated:provider.updated?.[currency]}
   }
@@ -207,9 +204,8 @@
 
   // A partial API response can omit the other printing that shares this
   // product. The daily market still identifies which row owns the price key.
-  function liveFallback(row, currency) {
-    const {dailyPrices, livePrices} = row.card
-    const quote = priceQuote(row, livePrices, currency)
+  function liveFallback(row, currency, dailyPrices) {
+    const quote = priceQuote(row, row.card.livePrices, currency)
     if (currency !== 'USD' || !quote?.tags) return quote
     const product = quote.tags.find(t => t.startsWith('variant:product:'))
     const key = quote.tags.find(t => t.startsWith('variant:pricekey:'))
@@ -220,177 +216,165 @@
     return quote
   }
 
-  // Standard is the scanner default. Some cards only have a Holo printing,
-  // and vintage cards can label the regular printing as Unlimited.
-  function ordinaryQuote(entry, prices, currency, products, first, type) {
-    const {baseline, fresh} = prices
-    const daily = prices.daily || entry.card?.dailyPrices
-    if (!daily && !products.length) {
-      return (!first && fieldQuote(prices, 'p', currency)) || aggregateEstimate(entry, prices, currency)
+  function matchesPrinting(quote, type) {
+    return quote.tags.some(tag => {
+      if (!tag.startsWith('variant:type:')) return false
+      if (type === 'reverse') return tag.includes('reverse')
+      if (type === 'holo') return tag.includes('holo') && !tag.includes('reverse')
+      return tag.includes('normal') || tag.includes('standard')
+    })
+  }
+
+  // An explicitly requested finish is never a penalty. For automatic
+  // estimates keep special products behind ordinary ones, even if cheaper.
+  const staffOrOversized = 4
+  function extraFinish(quote, requested) {
+    let rank = 0
+    for (const tag of quote.tags) {
+      if (marketTag.test(tag) || firstTag.test(tag) || requested.includes(tag) ||
+          tag.startsWith('variant:type:') || tag === 'variant:subtype:unlimited' ||
+          tag === 'variant:size:standard') continue
+      if (tag.startsWith('variant:size:') || tag === 'variant:stamp:staff') return staffOrOversized
+      rank = Math.max(rank, setStamp.test(tag) ? 1 : tag.startsWith('variant:foil:') ? 2 : 3)
     }
-    const regular = products.filter(v => firstEdition(v) === first &&
-      v.tags.every(t => !t.startsWith('variant:size:') || t === 'variant:size:standard') &&
-      v.tags.every(t => !t.startsWith('variant:subtype:') || t === 'variant:subtype:unlimited'))
-    // Some sets stamp every card. Never infer promotional stamps or let a
-    // set stamp displace an unstamped printing, even when it costs less.
-    const unstamped = regular.filter(v => !hasOtherStamp(v))
-    const eligible = unstamped.length ? unstamped : regular.filter(v =>
-      v.tags.every(t => !t.startsWith('variant:stamp:') || firstTag.test(t) || setStamp.test(t)))
-    // A foil can be the card's only finish (e.g. Rainbow). Never let a
-    // cheaper chase foil displace a regular printing.
-    const plain = eligible.filter(v => !v.tags.some(t => t.startsWith('variant:foil:')))
-    const pool = plain.length ? plain : eligible
-    // A partial inspector response can omit the catalog's shared product.
-    // Keep its estimate until that printing is actually refreshed.
-    if (fresh && !fresh.daily && !first && !pool.some(v => v.live && v.tags.includes('variant:type:' + type))) {
-      const shared = fieldQuote(baseline, 'p', currency)
-      if (shared) return shared
-    }
-    const standard = type === 'normal'
-    const types = standard ? ['normal','holo','reverse'] : [type]
-    for (const source of baseline ? [fresh, baseline] : [prices]) {
-      const current = v => !baseline || !!(v.daily || v.live) === (source === fresh)
-      const candidates = pool.filter(current)
-      for (const kind of types) {
-        const matches = candidates.filter(v => v.tags.includes('variant:type:' + kind))
-        if (matches.length) return matches.reduce((a,b) => a.price <= b.price ? a : b)
-        if (currency !== 'USD' || (source.updated && !source.daily && products.length)) continue
-        for (const field of first ? 'Ff' : 'unlhr') {
-          if (aggregateTypes[field][1] !== kind || !source[field]) continue
-          if (!fieldCoveredByProduct(products, field)) return fieldQuote(source, field, currency)
-        }
-      }
-      if (first) continue
-      // Preserve shared estimates in sparse catalogs. Once the daily file
-      // identifies individual products, an explicit printing needs evidence.
-      if (source === baseline ? baseline.products[currency].length : products.length) continue
-      if (!standard && daily && products.length) {
-        if (currency === 'EUR' && Array.isArray(fresh?.p?.[1])) return fieldQuote(source, 'p', currency)
-        continue
-      }
-      const shared = fieldQuote(source, 'p', currency)
-      if (shared) return shared
-      if (standard || !daily || currency === 'EUR') {
-        const estimate = aggregateEstimate(entry, source, currency)
-        if (estimate) return estimate
+    return rank
+  }
+
+  function ordinaryQuote(variants, requested, printing) {
+    // Prefer the requested printing among equally plain products. Break
+    // ties by source, then take the lowest valid price in that market.
+    const current = v => !!(v.daily || v.live)
+    const compare = (a,b) => extraFinish(a,requested) - extraFinish(b,requested) ||
+      matchesPrinting(b,printing) - matchesPrinting(a,printing) ||
+      current(b) - current(a) || a.price - b.price
+    return variants.reduce((best,v) => !best || compare(v,best) < 0 ? v : best, null)
+  }
+
+  function estimate(quote, reason = 'Closest variant estimate') {
+    return quote && {...quote, estimate:reason}
+  }
+
+  // A typed USD field can preserve a printing across a partial update.
+  // A live aggregate that duplicates a detailed product is not independent.
+  function printingField(sources, products, first, type) {
+    for (const source of sources) {
+      if (source.updated && !source.daily && products.length) continue
+      for (const key of first ? 'Ff' : 'unlhr') {
+        if (aggregateTypes[key][1] !== type || fieldCoveredByProduct(products,key)) continue
+        const quote = fieldQuote(source,key,'USD')
+        if (quote) return quote
       }
     }
     return null
   }
 
-  // Product IDs and price keys are market-specific. Prefer the saved physical
-  // variant, then use the market tags to distinguish identical printings.
+  // The USD fields identify printings. Cardmarket's base metrics and a
+  // scalar product are shared estimates. Keep the date of the actual field.
+  function aggregateEstimate(sources, currency, first, printing, products) {
+    const keys = first ? (printing === 'holo' ? 'Ff' : 'fF') :
+      printing === 'reverse' ? 'rhlnum' : printing === 'holo' ? 'lhrnum' : 'unlhrm'
+    for (const source of sources) {
+      if (!first) {
+        const scalar = fieldQuote(source, 'p', currency)
+        if (scalar) return scalar
+      }
+      for (const key of currency === 'EUR' ? (first ? '' : 'ateATE') : keys) {
+        if (own(aggregateTypes,key) && fieldCoveredByProduct(products,key)) continue
+        const quote = fieldQuote(source,key,currency)
+        if (!quote) continue
+        return own(aggregateTypes,key) && aggregateTypes[key][1] !== printing ? estimate(quote) : quote
+      }
+    }
+    return null
+  }
+
   function priceQuote(entry, prices, currency) {
-    const first = firstEdition(entry)
-    const products = marketProducts(prices, currency)
     const tags = (entry.tags || []).filter(t => t.startsWith('variant:') && !t.startsWith('variant:language:'))
-    const holo = /^holo$/i.test(entry.printingType.trim())
-    const reverse = /rev/i.test(entry.printingType)
-    const printing = reverse ? 'reverse' : holo ? 'holo' : 'normal'
-    if (!tags.length) return ordinaryQuote(entry, prices, currency, products, first, printing)
-    const {baseline} = prices
-    const stamped = first || hasOtherStamp(entry)
-    const constant = stamped ? null : fieldQuote(prices, 'p', currency)
     const market = tags.filter(t => marketTag.test(t))
     const attributes = tags.filter(t => !marketTag.test(t) && !firstTag.test(t))
-    const hasType = attributes.some(t => t.startsWith('variant:type:'))
-    // Keep the printing constraint even when this side of the snapshot is
-    // missing and setPrice is using the catalog. Shared prices have no type.
-    const typedDaily = prices.daily || entry.card?.dailyPrices
-    if (!hasType && (attributes.length || first || typedDaily)) {
-      const type = 'variant:type:' + printing
-      // A local ID can select a special product, but can also be shared
-      // across printings. Resolve only unambiguous matches in this edition.
-      if (typedDaily && market.length && market.length === tags.length) {
-        const local = products.filter(v => firstEdition(v) === first && v.tags.includes(type) &&
-          market.every(t => v.tags.includes(t)))
-        if (local.length === 1) return local[0]
-      }
-      attributes.push(type)
-    }
-    // The merged list already includes omitted catalog products. Never widen
-    // a saved physical key to a different stamp, size, foil or printing.
-    const key = attributes.length ? physicalKey({tags:attributes, isFirstEdition:first}) : ''
-    let variants = products.filter(v => key ? physicalKey(v) === key : firstEdition(v) === first)
-    if (!variants.length && !first && /^(variant:subtype:unlimited\|)?variant:type:[a-z-]+$/.test(key)) {
-      const unlimited = 'variant:subtype:unlimited|'
-      const alternate = key.startsWith(unlimited) ? key.slice(unlimited.length) : unlimited + key
-      variants = products.filter(v => physicalKey(v) === alternate)
-      // Automatic saves can omit a set stamp. Ignore only that mark, and
-      // only if this edition has no unstamped printing.
-      if (!variants.length && !stamped && products.every(v => firstEdition(v) || hasOtherStamp(v))) {
-        variants = products.filter(v => {
-          const plain = physicalKey({...v, tags:v.tags.filter(t => !setStamp.test(t))})
-          return plain === key || plain === alternate
-        })
-      }
-    }
-    if (key && !variants.length) {
-      // Legacy catalogs can store a single shared price. Preserve sparse
-      // estimates on partial live refreshes for rows without a product ID.
-      if (!products.length && !prices.fresh && !prices.daily && constant) return constant
-      if (baseline && !prices.fresh.daily && !stamped && !baseline.products[currency].length &&
-          !tags.some(t => t.startsWith('variant:product:')) && (constant || currency === 'EUR' || !hasType)) {
-        return constant || aggregateEstimate(entry, baseline, currency)
-      }
-      // Only typed USD fields establish a printing and edition on their own.
-      if (currency !== 'USD' || attributes.length !== 1) return null
-      for (const provider of typedDaily && !hasType && baseline ? [prices.fresh, baseline] : [prices]) {
-        for (const field of first ? 'Ff' : 'lhunr') {
-          if (attributes[0] === 'variant:type:' + aggregateTypes[field][1] && provider[field] > 0 &&
-              !(prices.updated && !prices.daily && fieldCoveredByProduct(products, field))) {
-            return fieldQuote(provider, field, currency)
-          }
-        }
-      }
-      return null
-    }
-    if (!variants.length) {
-      if (prices.fresh?.daily && constant && !constant.daily) {
-        return aggregateEstimate(entry, prices.fresh, currency) || constant
-      }
-      return constant ?? aggregateEstimate(entry, prices, currency)
-    }
-    let candidates = variants.filter(v => market.every(t => v.tags.includes(t)))
-    if (!candidates.length && key) candidates = variants
-    if (stamped && !candidates.length) return aggregateEstimate(entry, prices, currency)
-    if (baseline && !candidates.length) {
-      // Live responses may omit any previously selected product or field.
-      const saved = constant || (!baseline.products[currency].length && aggregateEstimate(entry, baseline, currency))
-      if (saved) return saved
-    } else if (baseline) {
-      // A cheaper newly supplied foil must not displace an omitted ordinary printing.
-      const original = priceQuote(entry, baseline, currency)
-      if (candidates.includes(original)) return original
-    }
-    const pool = candidates.length ? candidates : variants
-    return pool.reduce((best, v) => v.price < best.price ? v : best)
-  }
-
-  // TCGdexPriceFetcher.resolveBestVariantFromCache uses the Cardmarket
-  // market quote for all printings when there are no detailed products.
-  // The catalog's priceKeys describes these sparse fields in cents.
-  function aggregateEstimate(entry, prices, currency) {
-    // First edition is the only stamp represented in the aggregate fields.
-    if (hasOtherStamp(entry)) return null
-    const holo = /^holo$/i.test(entry.printingType.trim())
-    const reverse = /rev/i.test(entry.printingType)
     const first = firstEdition(entry)
-    if (first && (currency !== 'USD' || entry.tags?.some(tag => /^variant:(subtype|foil|size):/.test(tag)))) return null
-    const requested = currency === 'EUR' ? 'ate' : first ? (holo ? 'F' : 'f') :
-      reverse ? 'r' : holo ? 'lh' : 'un'
-    const fallback = currency === 'EUR' ? '' : first ? (holo ? 'f' : 'F') :
-      reverse ? 'hlnum' : holo ? 'rnum' : 'lhrm'
-    // Resolve all metrics for this printing in the current source before
-    // trying older fields, then try other printings in the same edition.
-    for (const keys of [requested, fallback]) {
-      for (const source of prices.baseline ? [prices.fresh, prices.baseline] : [prices]) {
-        for (const key of keys) {
-          if (source[key] > 0) return fieldQuote(source, key, currency)
+    const printing = /rev/i.test(entry.printingType) ? 'reverse' :
+      /^holo$/i.test(entry.printingType.trim()) ? 'holo' : 'normal'
+    const typeTag = attributes.find(t => t.startsWith('variant:type:'))
+    const sources = prices.baseline ? [prices.fresh, prices.baseline] : [prices]
+    const products = marketProducts(prices, currency).filter(v => Number.isFinite(v.price) && v.price > 0)
+    const same = products.filter(v => firstEdition(v) === first)
+    const pick = variants => ordinaryQuote(variants, attributes, printing)
+    const setMark = same[0]?.tags.find(tag => setStamp.test(tag) && same.every(v => v.tags.includes(tag)))
+    const contains = v => attributes.every(tag => v.tags.includes(tag))
+
+    // Product and price key are local to one market. A shared ID needs
+    // the saved printing to distinguish its rows when there is no type tag.
+    if (market.length) {
+      const exact = same.filter(v => contains(v) && market.every(tag => v.tags.includes(tag)))
+      const matching = typeTag ? exact : exact.filter(v => matchesPrinting(v,printing))
+      if (matching.length) return pick(matching)
+      if (exact.length) return estimate(pick(exact))
+    }
+
+    if (attributes.length) {
+      const wanted = typeTag ? attributes : [...attributes,'variant:type:' + printing]
+      const key = physicalKey({tags:wanted,isFirstEdition:first})
+      const exact = same.filter(v => physicalKey(v) === key)
+      if (exact.length) return pick(exact)
+
+      // Automatic saves may omit Unlimited and a mark shared by the set.
+      // Do not strip a requested stamp or confuse it with Staff or a promo.
+      const omittedMark = wanted.includes(setMark) ? null : setMark
+      const plainKey = tags => physicalKey({isFirstEdition:first, tags:tags.filter(tag =>
+        tag !== 'variant:subtype:unlimited' && tag !== omittedMark)})
+      const plain = plainKey(wanted)
+      const equivalent = same.filter(v => plainKey(v.tags) === plain)
+      if (equivalent.length) return pick(equivalent)
+
+      // All saved attributes must be present. An additional Staff stamp
+      // or a different card size is a last resort unless explicitly saved.
+      const subset = pick(same.filter(contains))
+      if (subset && extraFinish(subset, attributes) < staffOrOversized) return estimate(subset)
+      if (currency === 'USD' && typeTag && attributes.length === 1) {
+        const type = typeTag.slice('variant:type:'.length)
+        if (type !== printing) {
+          const field = printingField(sources,products,first,type)
+          if (field) return estimate(field,'Market estimate')
         }
       }
     }
-    return null
+
+    // Prefer a matching printing even if its only finish is a foil.
+    const matched = ordinaryQuote(same.filter(v => matchesPrinting(v,printing)), [], printing)
+    const asPrinting = quote => tags.length ? estimate(quote) : quote
+    if (matched) {
+      const finish = extraFinish(matched, [])
+      if (!finish || (finish === 1 && setMark)) return asPrinting(matched)
+      if (finish < staffOrOversized) return estimate(matched)
+    }
+    if (!first && !products.length) {
+      const shared = fieldQuote(sources[0],'p',currency)
+      if (shared) return asPrinting(shared)
+    }
+
+    // A partial refresh supplying only another printing does not invalidate
+    // the shared catalog price for the requested printing.
+    if (!first && !matched && same.length && prices.baseline && !prices.baseline.products[currency].length &&
+        (!prices.daily || (currency === 'EUR' && Array.isArray(prices.fresh.p?.[1])))) {
+      const shared = fieldQuote(prices.baseline,'p',currency) ||
+        (currency === 'EUR' && !prices.daily && aggregateEstimate([prices.baseline],currency,false,printing,[]))
+      if (shared) return asPrinting(shared)
+    }
+
+    if (currency === 'USD') {
+      const field = printingField(sources,products,first,printing)
+      if (field) return asPrinting(field)
+    }
+
+    // Like the collection estimate, keep a price even for an unavailable
+    // printing. Only use another edition when this market has no alternative.
+    if (same.length) return estimate(ordinaryQuote(same, [], printing))
+    const aggregate = aggregateEstimate(sources,currency,first,printing,products)
+    if (aggregate) return tags.length ? estimate(aggregate,'Market estimate') : aggregate
+    const other = ordinaryQuote(products, [], printing) ||
+      aggregateEstimate(sources,currency,!first,printing,products)
+    return estimate(other, 'Edition unconfirmed · Market estimate')
   }
 
   function unitPrice(entry, prices, currency) {
@@ -479,7 +463,7 @@
     if (aggregate.size && ![...aggregate.keys()].some(key => usdFields.has(key))) {
       prices.m = aggregate.get(ordered.find(key => aggregate.has(key))).price * 100
     }
-    const market = cardmarketPrice(eur)
+    const market = cardmarketPrice(eur) || cardmarketPrice(eur,'holo')
     if (market) prices.a = market * 100
 
     const details = data.variants_detailed
@@ -785,14 +769,21 @@
     if (!prices) return false
     const usd = currency === 'USD'
     return !!(prices.d?.[currency] || prices.p?.[usd ? 0 : 1] ||
-      [...(usd ? 'nuhlrfFm' : 'ate')].some(key => prices[key] > 0))
+      [...(usd ? 'nuhlrfFm' : 'ateATE')].some(key => prices[key] > 0))
   }
 
-  // Both overlays start from the catalog. Resolve daily coverage per row,
-  // since a market can supply only some of the card's physical printings.
+  function dailyMarket(card, currency) {
+    if (coversMarket(card.dailyPrices?.fresh, currency)) return card.dailyPrices
+    if (coversMarket(card.previousPrices?.fresh, currency)) return card.previousPrices
+    return null
+  }
+
+  // Keep the bundled market (and its date) if a later snapshot drops it.
   function mergeCardPrices(card) {
     const data = priceSnapshot && own(priceSnapshot.cards, card.cardId)
     card.dailyPrices = data ? mergePrices(card.prices, {...data, daily:true, updated:priceSnapshot.updated}) : null
+    const previous = priceSnapshot?.omitted?.get(card.cardId)
+    card.previousPrices = previous ? mergePrices(card.prices, previous) : null
     card.merged = card.livePrices ? mergePrices(card.prices, card.livePrices) : null
   }
 
@@ -803,7 +794,7 @@
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 15000)
       try {
-        const response = await fetch(url, {signal:controller.signal, cache:'default', credentials:'omit'})
+        const response = await fetch(url, {signal:controller.signal, cache:'no-cache', credentials:'omit'})
         if (!response.ok) {
           if (transientStatus(response.status)) continue
           break
@@ -820,7 +811,16 @@
   }
 
   function applyPriceSnapshot(snapshot) {
-    priceSnapshot = snapshot
+    const omitted = new Map()
+    if (priceSnapshot && snapshot) {
+      for (const [id, data] of Object.entries(priceSnapshot.cards)) {
+        const next = own(snapshot.cards,id)
+        if (['USD','EUR'].some(c => coversMarket(data,c) && !coversMarket(next,c))) {
+          omitted.set(id,{...data, daily:true, updated:priceSnapshot.updated})
+        }
+      }
+    }
+    priceSnapshot = snapshot && {...snapshot, omitted}
     if (!currentView) return
     if (priceSnapshot) for (const card of currentView.identities.values()) mergeCardPrices(card)
     recoverMissingPrices(currentView)
@@ -1005,9 +1005,8 @@
     const text = value => typeof value === 'string' ? value.trim().slice(0,256) : ''
     const name = text(data.name)
     // The English metadata lookup already returned this card's price data.
-    // Keep it separate from the baseline until the card is inspected.
-    card.metadataPrices = livePrices(data)
-    if (card.inspected) applyPrices(card, card.metadataPrices)
+    card.livePrices = livePrices(data)
+    mergeCardPrices(card)
     if (art) {
       card.small = art + '/low.webp'
       card.large = art + '/high.webp'
@@ -1400,9 +1399,15 @@
   }
 
   function marketQuote(row, currency) {
-    const {dailyPrices, livePrices, merged, prices} = row.card
-    if (!coversMarket(dailyPrices?.fresh, currency)) return priceQuote(row, merged || prices, currency)
-    return priceQuote(row, dailyPrices, currency) || (livePrices ? liveFallback(row, currency) : null)
+    const {livePrices, merged, prices} = row.card
+    const daily = dailyMarket(row.card,currency)
+    if (!daily) return priceQuote(row, merged || prices, currency)
+    const quote = priceQuote(row, daily, currency)
+    if (livePrices && (!quote || quote.estimate)) {
+      const live = liveFallback(row, currency, daily)
+      if (live && (!quote || !live.estimate)) return live
+    }
+    return quote
   }
 
   function applyPrices(card, prices) {
@@ -1453,13 +1458,12 @@
     if (movedFocus) ensureTile(movedFocus)?.focus({preventScroll:true})
   }
 
-  // Stamped products can lack any usable catalog quote. If the daily file
-  // fails or omits the specific variant in both markets, recover it without
-  // a click per card. Bound both concurrency and traffic for large binders.
+  // Check the selected market independently. Even an untagged card may
+  // have a price only on TCGdex. Keep the request budget per binder.
   const MAX_PRICE_RECOVERIES = 48
   const PRICE_WORKERS = 3
   function recoverMissingPrices(view) {
-    if (snapshotPending || !sources.prices) return
+    if (!view || snapshotPending || !sources.prices) return
     // A late upgrade can fill gaps while recovery is running. Rebuild only
     // the waiting list and keep one worker limit and request budget per view.
     const jobs = view.recovery ??= {queue:[], active:0, started:0}
@@ -1468,9 +1472,16 @@
     for (const row of rows) {
       if (jobs.started + jobs.queue.length >= MAX_PRICE_RECOVERIES) break
       const {card} = row
-      if (card.missing || card.inspected || card.recovering ||
-          !row.tags.some(tag => tag.startsWith('variant:product:'))) continue
-      if (marketQuote(row,'USD') || marketQuote(row,'EUR')) continue
+      if (card.missing || card.inspected || card.recovering) continue
+      if (dailyMarket(card,currency) || coversMarket(card.prices,currency)) {
+        // An explicit product can still benefit from a lookup when both
+        // markets only have estimates for a different variant.
+        if (!row.tags.some(t => t.startsWith('variant:product:'))) continue
+        const selected = marketQuote(row,currency)
+        if (!selected?.estimate) continue
+        const other = marketQuote(row,currency === 'USD' ? 'EUR' : 'USD')
+        if (other && !other.estimate) continue
+      }
       card.recovering = true
       jobs.queue.push(card)
     }
@@ -1492,14 +1503,8 @@
 
   function inspectPrices(row, view) {
     const {card} = row
-    if (card.inspected && (row.price != null || card.missing || priceRequests.has(card.cardId))) return
-    if (card.dailyPrices && row.price != null) return
-    if (card.missing) {
-      card.inspected = true
-      // If still pending, applyLiveMetadata will finish the update.
-      if (card.metadataPrices) applyPrices(card, card.metadataPrices)
-      return
-    }
+    if (card.missing || (card.inspected && priceRequests.has(card.cardId))) return
+    if (row.price != null && (card.inspected || card.dailyPrices || card.previousPrices)) return
     requestCardPrices(card,view)
   }
 
@@ -1680,7 +1685,8 @@
       detail.querySelector('.rowTotal').textContent = formatPrice(row,row.quantity)
     }
     const date = priceDate(row)
-    detail.querySelector('.quoteStatus').textContent = priceSource(row) + (date ? ' · Updated ' + date : '')
+    detail.querySelector('.quoteStatus').textContent =
+      [priceSource(row), date && 'Updated ' + date, row.quote?.estimate].filter(Boolean).join(' · ')
   }
 
   function updatePosition(index) {
@@ -1888,6 +1894,7 @@
   for (const option of ['USD','EUR']) {
     $(option.toLowerCase()).onclick = () => {
       currency = option
+      recoverMissingPrices(currentView)
       $('usd').setAttribute('aria-pressed',String(currency === 'USD'))
       $('eur').setAttribute('aria-pressed',String(currency === 'EUR'))
       refresh()
