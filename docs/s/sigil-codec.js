@@ -130,7 +130,47 @@
   }
 
   const BaseNCodec = createBaseNCodec(PRACTICAL_V1_SYMBOLS, 4, digitIndex);
-  const Base62Codec = createBaseNCodec(BASE62, 8, asciiIndex);
+  // A fixed 32-byte block bounds every BigInt operation to at most 257 bits.
+  const widths = [0,2,3,5,6,7,9,10,11,13,14,15,17,18,19,21,22,
+    23,25,26,27,29,30,31,33,34,35,37,38,39,41,42,43];
+  const Base62Codec = {
+    encode(bytes) {
+      const blocks = [];
+      for (let start = 0; start < bytes.length; start += 32) {
+        const size = Math.min(32, bytes.length - start);
+        let n = 0n;
+        for (let i = 0; i < size; i++) n = (n << 8n) | BigInt(bytes[start + i]);
+        let digits = '';
+        for (let i = 0; i < widths[size]; i++) {
+          digits = BASE62[Number(n % 62n)] + digits;
+          n /= 62n;
+        }
+        blocks.push(digits);
+      }
+      return blocks.join('');
+    },
+    decode(body) {
+      const tail = widths.indexOf(body.length % 43);
+      check(tail >= 0, 'Invalid Base62 tail');
+      const bytes = new Uint8Array(Math.floor(body.length / 43) * 32 + tail);
+      let pos = 0;
+      for (let start = 0; start < bytes.length; start += 32) {
+        const size = Math.min(32, bytes.length - start);
+        let n = 0n;
+        for (let i = 0; i < widths[size]; i++) {
+          const digit = asciiIndex.get(body[pos++]);
+          check(digit !== undefined, 'Invalid Base62 digit');
+          n = n * 62n + BigInt(digit);
+        }
+        for (let i = size - 1; i >= 0; i--) {
+          bytes[start + i] = Number(n & 255n);
+          n >>= 8n;
+        }
+        check(n === 0n, 'Base62 block overflow');
+      }
+      return bytes;
+    }
+  };
 
   function crc32(bytes) {
     let crc = -1;
@@ -156,10 +196,9 @@
     return payload;
   }
 
-  // Match the largest legacy Compatible Code (49,140 bytes including CRC).
-  // 1 + ceil(49140 * 8 / log2(62)) includes the transport version digit.
-  const MAX_ASCII_CHARS = 66_026;
-  const MAX_PAYLOAD_BYTES = 49_136;
+  // Exactly one version character forever: 1..9 then A..Z. CRC adds a four-byte tail.
+  const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+  const MAX_ASCII_CHARS = 1 + MAX_PAYLOAD_BYTES / 32 * 43 + 6;
   const AsciiCodeCodec = {
     encode(bytes) {
       check(bytes.length <= MAX_PAYLOAD_BYTES, 'Share link is too long');
@@ -300,14 +339,17 @@
   }
 
   const CHAT_BOUNDARIES = 8;
-  const MAX_WRAP_LOOKAHEAD = MAX_SIGIL_CHARS * 10;
+  const MAX_WRAP_LOOKAHEAD = 3 * 1024 * 1024;
   const tokens = /[^\s\p{Z}]+/gu;
 
   function compactCode(text) {
     if (text.startsWith('1')) {
       // Keep invalid URL-code characters for strict rejection. Strip only
       // surrounding chat punctuation, and join encoded line breaks.
-      return text.replace(whitespaceRuns, '').replace(/[.,!?;)\]}>»"'”’\x60]+$/u, '');
+      const compact = text.replace(whitespaceRuns, '');
+      let end = compact.length;
+      while (end && /[.,!?;)\]}>\u00bb"'\u201d\u2019\x60]/u.test(compact[end - 1])) end--;
+      return compact.slice(0, end);
     }
     const prefix = prefixes.find(p => text.startsWith(p));
     let code = prefix;
@@ -358,7 +400,7 @@
   const validToken = code => hasPayload(code) && (!code.startsWith('1') ||
     (code.length <= MAX_ASCII_CHARS && /^[0-9A-Za-z]+$/.test(code)));
 
-  const validInput = input => typeof input === 'string' && input.length <= 1024 * 1024;
+  const validInput = input => typeof input === 'string' && input.length <= MAX_WRAP_LOOKAHEAD;
 
   function extractMirorCodeFromDeepLinkUri(uri) {
     if (!validInput(uri)) return null;
@@ -388,7 +430,10 @@
     if (!candidate?.tail) return candidate;
     const {code, tail} = candidate;
     const alphabet = code.startsWith('1') ? BASE62 : code.startsWith(COMPAT_PREFIX) ? BASE64URL : null;
+    let remaining = 2 * MAX_ASCII_CHARS;
     function verify(text) {
+      if (text.length > remaining) return null;
+      remaining -= text.length;
       try {
         return {code:text, bytes:decodeTransport(text)};
       } catch {
@@ -431,6 +476,7 @@
     const ends = new Set([endOfLines, firstBoundary, ...boundaries.reverse()]);
     ends.delete(undefined);
     for (const end of [...ends].slice(0, CHAT_BOUNDARIES)) {
+      if (end > remaining) continue;
       const result = verify(joined.slice(0, end));
       if (result) return result;
     }
@@ -440,8 +486,21 @@
   function findCandidate(input) {
     if (!validInput(input)) return null;
     const trimmed = input.trimStart();
-    // Avoid treating card numbers such as "#1 Pikachu" as wrapped links.
-    if (/^[?#]/.test(trimmed) && !/^#1\S{0,3}(?:\s|$)/.test(trimmed)) input = SHARE_PAGE + trimmed;
+    // Bare hashtags can be ordinary card numbers. Require a verified CRC.
+    if (/^#(?:1|[\r\n])/.test(trimmed)) {
+      const fragment = trimmed.slice(1).trimStart();
+      if (fragment.startsWith('1')) {
+        const candidate = resolveCandidate(pastedUrlCandidate('1', fragment, 1));
+        if (!candidate) return null;
+        try {
+          candidate.bytes ??= AsciiCodeCodec.decode(candidate.code);
+          return candidate;
+        } catch {
+          return null;
+        }
+      }
+    }
+    if (/^[?#]/.test(trimmed)) input = SHARE_PAGE + trimmed;
     else if (/^\/s[/?#]/.test(trimmed)) input = SHARE_ORIGIN + trimmed;
     // A bare prefix can label a complete share link later in the message.
     let fallback = null, wrappedUrl = false, tailStart = 0, tailEnd = input.length;
@@ -452,6 +511,11 @@
       if (uri.includes('://')) {
         // An unrelated URI cannot expose a raw code or continue an earlier one.
         tailEnd = Math.min(tailEnd, token.index);
+        const end = token.index + text.length;
+        if (uri.endsWith('#') && /[\r\n]/.test(input[end]) && uriCode(uri + '1') === '1') {
+          const next = /^\s+(1\S*)/.exec(input.slice(end));
+          if (next) return pastedUrlCandidate(next[1], input, end + next[0].length);
+        }
         const start = uriCode(uri);
         if (!start) continue;
         if (hasPayload(start)) {
@@ -478,7 +542,9 @@
   }
 
   function extractMirorCodeFromInput(input) {
-    return resolveCandidate(findCandidate(input))?.code ?? (validInput(input) ? input.trim() : '');
+    if (!validInput(input)) return '';
+    const text = input.trim();
+    return resolveCandidate(findCandidate(input))?.code ?? (text.startsWith('1') ? compactCode(text) : text);
   }
 
   function isMirorShareLinkOrCode(input) {
@@ -514,10 +580,10 @@
   }
 
   const TOO_LARGE = 'Share envelope is too large';
-  async function inflateStream(bytes) {
+  async function inflateStream(bytes, raw) {
     // Bound both input chunks and accumulated output. A single compressed
     // input chunk can expand by more than 1000x before the next read.
-    const stream = new DecompressionStream('deflate');
+    const stream = new DecompressionStream(raw ? 'deflate-raw' : 'deflate');
     let offset = 0;
     const source = new ReadableStream({
       pull(controller) {
@@ -557,10 +623,13 @@
   }
 
   const isNode = typeof module === 'object' && module.exports && typeof require === 'function';
-  async function compress(bytes) {
+  async function compress(bytes, raw = false) {
     check(bytes.length <= MAX_ENVELOPE_BYTES, TOO_LARGE);
-    if (isNode) return new Uint8Array(require('node:zlib').deflateSync(bytes, { level: 9 }));
-    const source = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'));
+    if (isNode) {
+      const z = require('node:zlib');
+      return new Uint8Array((raw ? z.deflateRawSync : z.deflateSync)(bytes, {level:9}));
+    }
+    const source = new Blob([bytes]).stream().pipeThrough(new CompressionStream(raw ? 'deflate-raw' : 'deflate'));
     return new Uint8Array(await new Response(source).arrayBuffer());
   }
 
@@ -570,8 +639,11 @@
     // silently leave a second stream or junk unread, so inspect consumption.
     let result;
     try {
-      if (!isNode) return await inflateStream(bytes);
-      result = require('node:zlib').inflateSync(bytes, { maxOutputLength: MAX_ENVELOPE_BYTES, info: true });
+      const raw = bytes[0] === 0;
+      if (raw) bytes = bytes.subarray(1);
+      if (!isNode) return await inflateStream(bytes, raw);
+      const z = require('node:zlib');
+      result = (raw ? z.inflateRawSync : z.inflateSync)(bytes, { maxOutputLength: MAX_ENVELOPE_BYTES, info: true });
     } catch (error) {
       if (error.code === 'ERR_BUFFER_TOO_LARGE' || error.message === TOO_LARGE) {
         throw new RangeError(TOO_LARGE);
@@ -1399,34 +1471,64 @@
   const PRODUCT_TAG = /^variant:product:([1-9][0-9]{0,11})$/;
   const PRINTINGS_V7 = PRINTING_VALUES.slice(0, 3);
 
-  function writeTable(w, strings, limit, spend) {
+  // Schema 7 tag vocabulary. Slot zero retains arbitrary front-coded UTF-8.
+  const tagPrefixes = ['', 'variant:language:', 'variant:type:', 'variant:stamp:',
+    'variant:pricekey:', 'variant:'].map(value => canonicalUtf8(value));
+
+  // Choose the narrowest shared alphabet once per identity table.
+  const idAlphabets = ['0123456789abcdef', '0123456789abcdefghijklmnopqrstuvwxyz.',
+    BASE62 + '._-!', ''];
+
+  function writeTable(w, strings, limit, spend, tags = false, identity = false) {
     check(strings.length <= limit, 'Too many dictionary entries');
     w.gamma(strings.length + 1);
+    let alphabet = '';
+    if (identity && strings.length) {
+      const mode = idAlphabets.findIndex(chars => !chars ||
+        strings.every(value => {
+          for (const c of value) if (!chars.includes(c)) return false;
+          return true;
+        }));
+      w.fixed(mode, 2);
+      alphabet = idAlphabets[mode];
+    }
     let previous = null;
     for (const value of strings) {
       const bytes = canonicalUtf8(value);
       spend(bytes.length);
-      const shared = previous ? commonPrefixLength(previous, bytes) : 0;
-      if (previous) w.gamma(shared + 1);
+      let shared = previous ? commonPrefixLength(previous, bytes) : 0;
+      const prefix = tags ? Math.max(0, tagPrefixes.findIndex(p =>
+        p.length > shared && commonPrefixLength(p, bytes) === p.length)) : 0;
+      if (tags) writeIndex(w, prefix, tagPrefixes.length);
+      if (prefix) shared = tagPrefixes[prefix].length;
+      else if (previous) w.gamma(shared + 1);
       w.gamma(bytes.length - shared + 1);
-      for (let i = shared; i < bytes.length; i++) w.fixed(bytes[i], 8);
+      for (let i = shared; i < bytes.length; i++) {
+        if (alphabet) writeIndex(w, alphabet.indexOf(String.fromCharCode(bytes[i])), alphabet.length);
+        else w.fixed(bytes[i], 8);
+      }
       previous = bytes;
     }
   }
 
-  function readTable(d, limit, spend) {
+  function readTable(d, limit, spend, tags = false, identity = false) {
     const size = d.gamma() - 1;
     check(size <= limit, 'Too many dictionary entries');
+    const alphabet = identity && size ? idAlphabets[d.fixed(2)] : '';
     const strings = [];
     let previous = new Uint8Array(0);
     for (let i = 0; i < size; i++) {
-      const shared = i ? d.gamma() - 1 : 0;
+      const prefix = tags ? readIndex(d, tagPrefixes.length) : 0;
+      const source = prefix ? tagPrefixes[prefix] : previous;
+      const shared = prefix ? source.length : i ? d.gamma() - 1 : 0;
       const length = shared + d.gamma() - 1;
-      check(shared <= previous.length && length <= MAX_VALUE_BYTES, 'Invalid dictionary prefix or length');
+      check(shared <= source.length && length <= MAX_VALUE_BYTES, 'Invalid dictionary prefix or length');
       spend(length);
       const bytes = new Uint8Array(length);
-      bytes.set(previous.subarray(0, shared));
-      for (let j = shared; j < length; j++) bytes[j] = d.fixed(8);
+      bytes.set(source.subarray(0, shared));
+      for (let j = shared; j < length; j++) {
+        bytes[j] = alphabet ? alphabet.charCodeAt(readIndex(d, alphabet.length)) : d.fixed(8);
+      }
       const value = utf8.decode(bytes);
       check(!i || compareUtf8(strings[i - 1], value) < 0, 'Unordered dictionary');
       strings.push(value);
@@ -1587,9 +1689,9 @@
     }
     const sets = [...groups.keys()].sort(compareUtf8);
     const names = [...prefixes].sort(compareUtf8);
-    writeTable(w, generic, MAX_IDENTITIES, spend);
-    writeTable(w, sets, MAX_SETS, spend);
-    writeTable(w, names, MAX_PREFIXES, spend);
+    writeTable(w, generic, MAX_IDENTITIES, spend, false, true);
+    writeTable(w, sets, MAX_SETS, spend, false, true);
+    writeTable(w, names, MAX_PREFIXES, spend, false, true);
     const indices = new Map(names.map((s, i) => [s, i]));
     for (const set of sets) {
       const runs = [...groups.get(set).values()].sort((a, b) => compareUtf8(a.prefix, b.prefix) || a.width - b.width);
@@ -1605,9 +1707,9 @@
 
   function decodeIdentitiesV7(d) {
     const spend = identityBudget();
-    const ids = readTable(d, MAX_IDENTITIES, spend);
-    const sets = readTable(d, Math.min(MAX_SETS, MAX_IDENTITIES - ids.length), spend);
-    const prefixes = readTable(d, MAX_PREFIXES, spend);
+    const ids = readTable(d, MAX_IDENTITIES, spend, false, true);
+    const sets = readTable(d, Math.min(MAX_SETS, MAX_IDENTITIES - ids.length), spend, false, true);
+    const prefixes = readTable(d, MAX_PREFIXES, spend, false, true);
     check(sets.length ? prefixes.length : !prefixes.length, 'Invalid prefix table');
     check(prefixes.every(prefix => !/[-0-9]/.test(prefix)), 'Invalid collector prefix');
     for (const set of sets) {
@@ -1708,7 +1810,7 @@
       w.fixed(delta, 8);
       last = n;
     }
-    writeTable(w, other.sort(compareUtf8), MAX_TOTAL_TAGS - products.length, spend);
+    writeTable(w, other.sort(compareUtf8), MAX_TOTAL_TAGS - products.length, spend, true);
     for (const tag of products.map(n => PRODUCT + n).concat(other)) {
       const positions = columns.get(tag);
       w.bit(+(positions.length === rows.length));
@@ -1731,7 +1833,7 @@
       }
       tags.push(PRODUCT + n);
     }
-    for (const tag of readTable(d, MAX_TOTAL_TAGS - count, spend)) {
+    for (const tag of readTable(d, MAX_TOTAL_TAGS - count, spend, true)) {
       check(!PRODUCT_TAG.test(tag), 'Noncanonical product tag');
       tags.push(tag);
     }
@@ -1961,8 +2063,17 @@
 
   async function encodeShare(manifest) {
     const raw = ShareManifestBinaryCodec.encode(manifest);
-    const compressed = isNode || typeof CompressionStream !== 'undefined' ? await compress(raw) : raw;
-    const bytes = compressed.length < raw.length ? compressed : raw;
+    let bytes = raw;
+    try {
+      const compressed = await compress(raw, true);
+      if (compressed.length + 1 < raw.length) {
+        bytes = new Uint8Array(compressed.length + 1);
+        bytes.set(compressed, 1);
+      }
+    } catch (error) {
+      if (isNode || !(error instanceof TypeError || error instanceof ReferenceError)) throw error;
+      // Older browsers may lack deflate-raw. Send the uncompressed manifest.
+    }
     return {bytes, ...shareCodes(bytes)};
   }
 
@@ -1985,7 +2096,8 @@
     // Session tabs store the bare fragment. Do not treat ordinary numbers
     // in pasted prose as links.
     const text = validInput(input) ? input.trim() : '';
-    const candidate = /^1[0-9A-Za-z]+$/.test(text) ? {code:text} : resolveCandidate(findCandidate(input));
+    const candidate = resolveCandidate(findCandidate(input)) ??
+      (text.startsWith('1') ? {code:compactCode(text)} : null);
     check(candidate, 'Paste a Miror share link or legacy Sigil code.');
     const {code} = candidate;
     const bytes = candidate.bytes ?? decodeTransport(code);

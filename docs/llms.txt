@@ -28,7 +28,7 @@
 ## Official Links
 
 - Website: https://miror.dog/
-- Sigil Viewer: https://miror.dog/s/ (open shared collections, switch binders, and export cards to CSV in the browser)
+- Binder Viewer: https://miror.dog/s/ (open Miror share links and legacy Sigil codes, switch binders, and export cards to CSV in the browser)
 - Privacy Policy: https://miror.dog/privacy/
 - Android Tester Group: https://groups.google.com/g/mirortcg
 - Google Play Store: https://play.google.com/store/apps/details?id=miror.tcg
