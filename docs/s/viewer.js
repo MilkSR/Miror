@@ -1202,7 +1202,8 @@
     return frame
   }
 
-  const STORAGE = 'miror.sigil.binders.v1'
+  // Session tabs contain encoded frames. Keep draft frames out of the released viewer.
+  const STORAGE = 'miror.sigil.binders.v12'
   let handledURL = location.href
   let currentView = null
   let binders = [], active = null, serial = 0
@@ -1247,7 +1248,7 @@
     }
   }
 
-  // Deflate streams for the same rows can differ across browsers. Hash the
+  // Legacy streams for the same rows can differ across platforms. Hash the
   // canonical decoded fields locally so those spellings share a tab too.
   async function shareKey({metadata, entries, extensions}) {
     if (extensions?.length || !globalThis.crypto?.subtle) return null
@@ -1256,8 +1257,7 @@
     return btoa(String.fromCharCode(...new Uint8Array(hash)))
   }
 
-  // Compression size varies between engines. Only removing selectors can
-  // reduce the number of tags in an equivalent, verified manifest.
+  // Prefer the richer original when two verified links identify the same binder.
   const tagCount = decoded => decoded.entries.reduce((n, row) => n + row.variantTags.length, 0)
 
   function findBinder(incoming, key) {
