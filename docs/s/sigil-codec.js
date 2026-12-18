@@ -131,6 +131,8 @@
 
   const BaseNCodec = createBaseNCodec(PRACTICAL_V1_SYMBOLS, 4, digitIndex);
   // A fixed 32-byte block bounds every BigInt operation to at most 257 bits.
+  const INCOMPLETE = 'Incomplete share link or code. Copy the full link or code again.';
+  const CORRUPT = 'Corrupted share link or code (checksum mismatch). Ask for a fresh copy.';
   const widths = [0,2,3,5,6,7,9,10,11,13,14,15,17,18,19,21,22,
     23,25,26,27,29,30,31,33,34,35,37,38,39,41,42,43];
   // 62^5 * 2^16 < 2^46. All intermediate products fit exactly in Number.
@@ -165,7 +167,7 @@
     },
     decode(body) {
       const tail = widths.indexOf(body.length % 43);
-      check(tail >= 0, 'Invalid Base62 tail');
+      check(tail >= 0, INCOMPLETE);
       const bytes = new Uint8Array(Math.floor(body.length / 43) * 32 + tail);
       const words = new Uint16Array(16);
       let pos = 0;
@@ -185,9 +187,9 @@
             words[i] = n;
             carry = Math.floor(n / 65536);
           }
-          check(!carry, 'Base62 block overflow');
+          check(!carry, 'Corrupted share link (invalid Base62 block)');
         }
-        check(!(size & 1) || words[count - 1] < 256, 'Base62 tail overflow');
+        check(!(size & 1) || words[count - 1] < 256, 'Corrupted share link (invalid Base62 block)');
         for (let i = 0; i < size; i++) bytes[start + size - 1 - i] = words[i >>> 1] >>> (8 * (i & 1));
       }
       return bytes;
@@ -204,10 +206,10 @@
   }
 
   function verifyChecksum(payload) {
-    check(payload.length >= 4, 'Code payload is too short');
+    check(payload.length >= 4, INCOMPLETE);
     const bytes = payload.subarray(0, -4);
     const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-    check(crc32(bytes) === view.getUint32(bytes.length, true), 'Code checksum failed');
+    check(crc32(bytes) === view.getUint32(bytes.length, true), CORRUPT);
     return bytes;
   }
 
@@ -310,6 +312,10 @@
   const whitespace = /[\p{Z}\t-\r\u001c-\u001f]/u;
   const percentDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
+  // Strip formatting only on the clipboard/URI surface. Shared UTF-8
+  // strings, including intentional joiners and soft hyphens, are data.
+  const stripFormats = text => text.replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '');
+
   function decodePercentRuns(input) {
     // Decode each contiguous byte sequence once, leaving + and malformed escapes intact.
     return input.replace(/(?:%[0-9a-f]{2})+/gi, run => {
@@ -317,7 +323,7 @@
       for (let i = 0; i < bytes.length; i++) {
         bytes[i] = parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
       }
-      return percentDecoder.decode(bytes);
+      return stripFormats(percentDecoder.decode(bytes));
     });
   }
 
@@ -426,7 +432,7 @@
 
   function extractMirorCodeFromDeepLinkUri(uri) {
     if (!validInput(uri)) return null;
-    const start = uriCode(uri);
+    const start = uriCode(stripFormats(uri));
     const code = start && compactCode(start);
     return code && validToken(code) ? code : null;
   }
@@ -434,6 +440,7 @@
   // Only pasted URLs can continue across whitespace. Platform callbacks still
   // require one complete URI. Decode the first payload token just once.
   function pastedUrlCandidate(initial, input, start, end = input.length) {
+    if (hasPayload(initial) && !validToken(compactCode(initial))) return null;
     let tail = input.slice(start, Math.min(start + MAX_WRAP_LOOKAHEAD, end)).trimEnd();
     if (!hasPayload(initial)) {
       const first = tail.matchAll(tokens).next().value;
@@ -507,6 +514,7 @@
 
   function findCandidate(input) {
     if (!validInput(input)) return null;
+    input = stripFormats(input);
     const trimmed = input.trimStart();
     // Bare hashtags can be ordinary card numbers. Require a verified CRC.
     if (/^#(?:1|[\r\n])/.test(trimmed)) {
@@ -565,7 +573,7 @@
 
   function extractMirorCodeFromInput(input) {
     if (!validInput(input)) return '';
-    const text = input.trim();
+    const text = stripFormats(input).trim();
     return resolveCandidate(findCandidate(input))?.code ?? (text.startsWith('1') ? compactCode(text) : text);
   }
 
@@ -583,7 +591,7 @@
   }
 
   function toCompatibleCode(code) {
-    return SafeCodeCodec.encode(decodeTransport(code.trim()));
+    return SafeCodeCodec.encode(decodeTransport(extractMirorCodeFromInput(code)));
   }
 
   // Preserve the original wire bytes, including compression and extensions.
@@ -740,7 +748,8 @@
       if (error.code === 'ERR_BUFFER_TOO_LARGE' || error.message === TOO_LARGE) {
         throw new RangeError(TOO_LARGE);
       }
-      throw new Error('Unable to decompress this share code');
+      if (error.code === 'Z_BUF_ERROR' || !bytes.length) throw new Error(INCOMPLETE);
+      throw new Error('Incomplete or damaged compressed share code');
     }
     check(result.engine.bytesWritten === bytes.length, 'Trailing bytes after compressed share payload');
     return result.buffer;
@@ -892,7 +901,13 @@
       this.subset(total - 1, boundaries);
     }
 
-    finish() {
+    finish(short = false) {
+      // Renormalization always leaves 1/2 inside the interval. Schema 7
+      // chooses that point with a single 1 followed by pending zeros.
+      if (short) {
+        this.emit(1);
+        return Uint8Array.from(this.bytes);
+      }
       this.pending++;
       this.emit(this.low < ARITHMETIC_QUARTER ? 0 : 1);
       return Uint8Array.from(this.bytes);
@@ -900,10 +915,10 @@
   }
 
   class ArithmeticDecoder extends ArithmeticCoder {
-    constructor(bytes) {
+    constructor(bytes, start = 0) {
       super();
       this.bytes = bytes;
-      this.position = 0;
+      this.position = start;
       this.code = 0;
       for (let i = 0; i < 32; i++) this.code = this.code * 2 + this.read();
     }
@@ -911,7 +926,7 @@
     read() {
       const pos = this.position++;
       if (pos >= this.bytes.length * 8) {
-        check(pos < this.bytes.length * 8 + MAX_SYNTHETIC_BITS, 'Arithmetic stream ended unexpectedly');
+        check(pos < this.bytes.length * 8 + MAX_SYNTHETIC_BITS, INCOMPLETE);
         return 0;
       }
       return (this.bytes[pos >>> 3] >>> (7 - (pos & 7))) & 1;
@@ -921,12 +936,14 @@
       this.code = (this.code - offset) * 2 + this.read();
     }
 
-    requireFinished() {
+    requireFinished(short = false) {
       // Each shift accounts for one output bit. The 32-bit lookahead must
       // end on finish()'s 01 or 10, with only zero padding to the byte boundary.
-      const terminal = this.low < ARITHMETIC_QUARTER ? ARITHMETIC_QUARTER : ARITHMETIC_HALF;
+      const terminal = !short && this.low < ARITHMETIC_QUARTER ? ARITHMETIC_QUARTER : ARITHMETIC_HALF;
       const synthetic = this.position - this.bytes.length * 8;
-      check(synthetic >= 23 && synthetic <= 30 && this.code === terminal,
+      const max = short ? 31 : 30;
+      check(synthetic <= max, INCOMPLETE);
+      check(synthetic >= max - 7 && this.code === terminal,
         'Invalid arithmetic termination or trailing data');
     }
 
@@ -1593,23 +1610,27 @@
     read(size) {
       const start = this.position;
       this.position += size;
-      check(this.position <= this.bytes.length, 'Unexpected end of share payload');
+      check(this.position <= this.bytes.length, INCOMPLETE);
       return this.bytes.subarray(start, this.position);
     }
 
     uleb() {
-      let value = 0;
-      for (let i = 0; i < 5; i++) {
-        const byte = this.read(1)[0];
-        value += (byte & 127) * 2 ** (7 * i);
-        if (byte < 128) {
-          check(value <= MAX_INT, 'ULEB128 overflow');
-          check(i === 0 || byte !== 0, 'Noncanonical ULEB128');
-          return value;
-        }
-      }
-      throw new Error('ULEB128 is too long');
+      return readUleb(() => this.read(1)[0]);
     }
+  }
+
+  function readUleb(read) {
+    let value = 0;
+    for (let i = 0; i < 5; i++) {
+      const byte = read();
+      value += (byte & 127) * 2 ** (7 * i);
+      if (byte < 128) {
+        check(value <= MAX_INT, 'ULEB128 overflow');
+        check(i === 0 || byte !== 0, 'Noncanonical ULEB128');
+        return value;
+      }
+    }
+    throw new Error('ULEB128 is too long');
   }
 
   // Schema 7 uses the same arithmetic engine as 6. A table stores the
@@ -1629,7 +1650,15 @@
 
   // Choose the narrowest shared alphabet once per identity table.
   const idAlphabets = ['0123456789abcdef', '0123456789abcdefghijklmnopqrstuvwxyz.',
-    BASE62 + '._-!', ''];
+    BASE62 + '._-!:', ''];
+
+  // Mixed UTF-8 tables may still contain long ASCII suffixes.
+  function suffixAlphabet(w, bytes, shared) {
+    const mode = idAlphabets.findIndex(chars => !chars ||
+      bytes.subarray(shared).every(b => chars.includes(String.fromCharCode(b))));
+    w.fixed(mode, 2);
+    return idAlphabets[mode];
+  }
 
   function writeTable(w, strings, limit, spend, tags = false, identity = false) {
     check(strings.length <= limit, 'Too many dictionary entries');
@@ -1661,8 +1690,9 @@
       if (prefix) shared = tagPrefixes[prefix].length;
       else if (previous) w.gamma(shared + 1);
       w.gamma(bytes.length - shared + 1);
+      const chars = alphabet || (bytes.length - shared >= 4 ? suffixAlphabet(w, bytes, shared) : '');
       for (let i = shared; i < bytes.length; i++) {
-        if (alphabet) writeIndex(w, alphabet.indexOf(String.fromCharCode(bytes[i])), alphabet.length);
+        if (chars) writeIndex(w, chars.indexOf(String.fromCharCode(bytes[i])), chars.length);
         else writeIndex(w, bytes[i], 256);
       }
       previous = bytes;
@@ -1692,8 +1722,9 @@
       spend(length);
       const bytes = new Uint8Array(length);
       bytes.set(source.subarray(0, shared));
+      const chars = alphabet || (length - shared >= 4 ? idAlphabets[d.fixed(2)] : '');
       for (let j = shared; j < length; j++) {
-        bytes[j] = alphabet ? alphabet.charCodeAt(readIndex(d, alphabet.length)) : readIndex(d, 256);
+        bytes[j] = chars ? chars.charCodeAt(readIndex(d, chars.length)) : readIndex(d, 256);
       }
       const value = utf8.decode(bytes);
       check(!i || compareUtf8(strings[i - 1], value) < 0, 'Unordered dictionary');
@@ -1743,13 +1774,254 @@
     return selected;
   }
 
+  // Schema 7 wire constants, frozen forever. Each bound predicts a prefix
+  // and a range 1..M, including unused numbers. Other spellings and larger
+  // numbers go through the ordinary vocabulary/literal lane.
+  const STATIC_SET_IDS =
+    '30th 30thc base1 base2 base3 base4 base5 base6 basep bp bw1 bw10 bw11 bw2 bw3 bw4 ' +
+    'bw5 bw6 bw7 bw8 bw9 bwp cel25 cel25c col1 dc1 det1 dp1 dp2 dp3 dp4 dp5 ' +
+    'dp6 dp7 dpp dv1 ecard1 ecard2 ecard3 ex1 ex10 ex11 ex12 ex13 ex14 ex15 ex16 ex2 ' +
+    'ex3 ex4 ex5 ex6 ex7 ex8 ex9 fut20 g1 gym1 gym2 hgss1 hgss2 hgss3 hgss4 hsp ' +
+    'mcd11 mcd12 mcd14 mcd15 mcd16 mcd17 mcd18 mcd19 mcd21 mcd22 me1 me2 me2.5 me3 me4 me5 ' +
+    'me6 mep neo1 neo2 neo3 neo4 np pgo pl1 pl2 pl3 pl4 pop1 pop2 pop3 pop4 ' +
+    'pop5 pop6 pop7 pop8 pop9 rsv10pt5 ru1 si1 sm1 sm10 sm11 sm115 sm12 sm2 sm3 sm35 ' +
+    'sm4 sm5 sm6 sm7 sm75 sm8 sm9 sma smp sv1 sv10 sv2 sv3 sv3pt5 sv4 sv4pt5 ' +
+    'sv5 sv6 sv6pt5 sv7 sv8 sv8pt5 sv9 sve svp swsh1 swsh10 swsh10tg swsh11 swsh11tg swsh12 swsh12pt5 ' +
+    'swsh12pt5gg swsh12tg swsh2 swsh3 swsh35 swsh4 swsh45 swsh45sv swsh5 swsh6 swsh7 swsh8 swsh9 swsh9tg swshp tk1a ' +
+    'tk1b tk2a tk2b xy0 xy1 xy10 xy11 xy12 xy2 xy3 xy4 xy5 xy6 xy7 xy8 xy9 ' +
+    'xyp zsv10pt5';
+  const STATIC_BOUNDS =
+    '158 30 102 64 62 130 83 110 54 9 115 105 RC25+115 98 102 103 111 128 153 138 122 BW101/2 25 145_A ' +
+    'SL11+95 34 18 130 124 132 106 100 146 SH3+103 DP56/2 21 165 H32+150 H32+150 109 117 114 93 111 100 101 108 100 ' +
+    '100 97 102 116 111 108 107 5 RC32+83 132 132 123 95 90 102 HGSS25/2 12 12 12 12 12 12 12 12 ' +
+    '25 15 188 130 295 124 122 120 141 27 111 75 66 113 40 88 SH6+130 RT6+114 SH9+150 AR9+SH12+99 17 17 17 17 ' +
+    '17 17 17 17 17 173 16 18 172 234 258 69 271 169 169 78 124 173 146 183 78 236 196 SV94 ' +
+    'SM248/2 258 244 279 230 207 266 245 218 226 99 175 250 180 190 16 500 216 216 TG30/2 217 TG30/2 215 160 ' +
+    'GG70/2 TG30/2 209 201 80 203 73 SV122/3 183 233 237 284 186 TG30/2 SWSH307/3 10 10 12 12 39 146 125 116 113 ' +
+    '109 113 122 164 110 100 164 123 XY211/2 172';
+  const setNames = STATIC_SET_IDS.split(' ');
+  const bounds = STATIC_BOUNDS.split(' ');
+  const staticSets = new Map();
+  let staticSize = 0;
+  for (const [i, name] of setNames.entries()) {
+    for (const token of bounds[i].split('+')) {
+      const [, prefix, digits, tail = '', width = '0'] = /^([A-Z]*)(\d+)(_A)?(?:\/(\d))?$/.exec(token);
+      const stem = name + '-' + prefix;
+      staticSets.set(stem, {i:staticSets.size, stem, tail, width:+width, size:+digits, base:staticSize});
+      staticSize += +digits;
+    }
+  }
+  const ranges = Array.from(staticSets.values());
+
+  // Interpolative coding. The midpoint must leave exactly enough slots
+  // for both children. A forced subtree consumes no bits. Depth <= 18.
+  function writeBic(w, values, start, count, lo, hi) {
+    if (!count || hi - lo + 1 === count) return;
+    const m = count >>> 1, value = values[start + m];
+    writeIndex(w, value - lo - m, hi - lo - count + 2);
+    writeBic(w, values, start, m, lo, value - 1);
+    writeBic(w, values, start + m + 1, count - m - 1, value + 1, hi);
+  }
+
+  function readBic(d, out, count, lo, hi) {
+    if (!count) return;
+    if (hi - lo + 1 === count) {
+      for (let i = lo; i <= hi; i++) out.push(i);
+      return;
+    }
+    const m = count >>> 1;
+    const value = lo + m + readIndex(d, hi - lo - count + 2);
+    readBic(d, out, m, lo, value - 1);
+    out.push(value);
+    readBic(d, out, count - m - 1, value + 1, hi);
+  }
+
+  function bitCost(write) {
+    const trial = new ArithmeticEncoder();
+    write(trial);
+    return trial.position + trial.pending;
+  }
+
+  function writeSelection(w, size, selected) {
+    const k = selected.length;
+    if (k === size) return;
+    if (k === 1) return writeIndex(w, selected[0], size);
+    const bic = t => writeBic(t, selected, 0, k, 0, size - 1);
+    const subset = t => writeSubset(t, size, selected);
+    const useBic = bitCost(bic) < bitCost(subset);
+    w.bit(+useBic);
+    if (useBic) bic(w);
+    else subset(w);
+  }
+
+  function readSelection(d, size, k) {
+    check(k >= 1 && k <= size, 'Invalid selection count');
+    if (k === size || k === 1 || !d.bit()) return readSubset(d, size, k);
+    const out = [];
+    readBic(d, out, k, 0, size - 1);
+    return out;
+  }
+
+  // Either describe the selected set names and their local subsets or
+  // learn gaps across adjacent number ranges. Both use the same frozen
+  // spelling rules. No card list, database or asset version is involved.
+  function writeLocal(w, runs) {
+    const indices = runs.map(run => run.spec.i);
+    if (indices.length === 1) {
+      const {spec, values} = runs[0];
+      const prefix = values[0] === 0 && values[values.length - 1] === values.length - 1;
+      w.bit(+prefix);
+      if (prefix) {
+        writeIndex(w, spec.i, ranges.length);
+        writeIndex(w, values.length - 1, spec.size);
+        return;
+      }
+    } else w.bit(0);
+    const invert = indices.length > ranges.length / 2;
+    w.bit(+invert);
+    w.gamma(invert ? ranges.length - indices.length + 1 : indices.length);
+    const adjacent = indices[indices.length - 1] - indices[0] === indices.length - 1;
+    if (indices.length > 1 && indices.length < ranges.length) w.bit(+adjacent);
+    if (adjacent) writeIndex(w, indices[0], ranges.length - indices.length + 1);
+    else writeSelection(w, ranges.length, indices);
+    const counts = new Numbers(), consecutive = new AdaptiveModel(2);
+    for (const {spec, values} of runs) {
+      const k = values.length;
+      counts.write(w, k);
+      if (k === spec.size) continue;
+      if (k > 1) {
+        const dense = values[k - 1] - values[0] === k - 1;
+        consecutive.encode(w, +dense);
+        if (dense) {
+          writeIndex(w, values[0], spec.size - k + 1);
+          continue;
+        }
+      }
+      writeSelection(w, spec.size, values);
+    }
+  }
+
+  function readLocal(d, add) {
+    if (d.bit()) {
+      const spec = ranges[readIndex(d, ranges.length)];
+      const k = readIndex(d, spec.size) + 1;
+      for (let j = 0; j < k; j++) add(spec, j);
+      return;
+    }
+    const count = d.bit() ? ranges.length - d.gamma() + 1 : d.gamma();
+    const counts = new Numbers(), consecutive = new AdaptiveModel(2);
+    check(count > 0 && count <= ranges.length, 'Invalid range count');
+    const adjacent = count === 1 || count === ranges.length || d.bit();
+    const first = adjacent ? readIndex(d, ranges.length - count + 1) : 0;
+    const indices = adjacent ? Array.from({length:count}, (_, i) => first + i) : readSelection(d, ranges.length, count);
+    for (const i of indices) {
+      const spec = ranges[i], k = counts.read(d);
+      check(k <= spec.size, 'Too many collector numbers');
+      if (k === spec.size || (k > 1 && consecutive.decode(d))) {
+        const first = readIndex(d, spec.size - k + 1);
+        for (let j = 0; j < k; j++) add(spec, first + j);
+      } else for (const n of readSelection(d, spec.size, k)) add(spec, n);
+    }
+  }
+
+  // Model the two most frequent strides and escape all other positive
+  // gaps. Stable first-seen ties keep selection identical on both platforms.
+  function writeStrides(w, values) {
+    w.gamma(values.length);
+    w.gamma(values[0] + 1);
+    if (values.length === 1) return;
+    const tail = values.slice(1).map(x => x - values[0] - 1);
+    const size = staticSize - values[0] - 1;
+    const subset = bitCost(t => writeSelection(t, size, tail)) < bitCost(t => writeGaps(t, values));
+    w.bit(+subset);
+    if (subset) writeSelection(w, size, tail);
+    else writeGaps(w, values);
+  }
+
+  function writeGaps(w, values) {
+    const gaps = values.slice(1).map((x, i) => x - values[i]);
+    const frequencies = new Map();
+    for (const gap of gaps) frequencies.set(gap, (frequencies.get(gap) || 0) + 1);
+    let a = 0, b = 0;
+    for (const [gap, n] of frequencies) {
+      if (n > (frequencies.get(a) || 0)) { b = a; a = gap; }
+      else if (n > (frequencies.get(b) || 0)) b = gap;
+    }
+    w.gamma(a);
+    w.gamma(b ? 2 * Math.abs(b - a) + +(b < a) : 1);
+    const model = Array.from({length:8}, () => new AdaptiveModel(3));
+    let context = 0;
+    for (const gap of gaps) {
+      const symbol = gap === a ? 0 : gap === b ? 1 : 2;
+      model[context].encode(w, symbol);
+      if (symbol === 2) {
+        w.bit(+(gap > a));
+        w.gamma(Math.abs(gap - a));
+      }
+      context = (context * 2 + (symbol & 1)) & 7;
+    }
+  }
+
+  function readStrides(d, add) {
+    const count = d.gamma();
+    let value = d.gamma() - 1, i = 0;
+    check(count <= staticSize && value < staticSize, 'Invalid stride range');
+    while (value >= ranges[i].base + ranges[i].size) i++;
+    add(ranges[i], value - ranges[i].base);
+    if (count === 1) return;
+    if (d.bit()) {
+      for (const offset of readSelection(d, staticSize - value - 1, count - 1)) {
+        const n = value + 1 + offset;
+        while (n >= ranges[i].base + ranges[i].size) i++;
+        add(ranges[i], n - ranges[i].base);
+      }
+      return;
+    }
+    const a = d.gamma(), z = d.gamma();
+    const b = z === 1 ? 0 : a + (z & 1 ? -1 : 1) * (z >>> 1);
+    check(a <= staticSize && b >= 0 && b <= staticSize, 'Invalid stride');
+    const model = Array.from({length:8}, () => new AdaptiveModel(3));
+    let context = 0;
+    for (let j = 1; j < count; j++) {
+      const symbol = model[context].decode(d);
+      const gap = symbol === 0 ? a : symbol === 1 ? b : a + (d.bit() ? 1 : -1) * d.gamma();
+      value += gap;
+      check(gap > 0 && value < staticSize, 'Invalid collector number');
+      while (value >= ranges[i].base + ranges[i].size) i++;
+      add(ranges[i], value - ranges[i].base);
+      context = (context * 2 + (symbol & 1)) & 7;
+    }
+  }
+
+  function writeStatic(w, known) {
+    w.bit(+(known.size > 0));
+    if (!known.size) return;
+    const runs = ranges.filter(spec => known.has(spec)).map(spec =>
+      ({spec, values:byNumber(known.get(spec), n => n)}));
+    const values = runs.flatMap(({spec, values}) => values.map(n => spec.base + n));
+    const strides = bitCost(t => writeStrides(t, values)) < bitCost(t => writeLocal(t, runs));
+    w.bit(+strides);
+    if (strides) writeStrides(w, values);
+    else writeLocal(w, runs);
+  }
+
+  function readStatic(d, spend) {
+    const ids = [];
+    if (d.bit()) (d.bit() ? readStrides : readLocal)(d, (spec, n) => {
+      const id = spec.stem + String(n + 1).padStart(spec.width, '0') + spec.tail;
+      spend(id.length);
+      ids.push(id);
+    });
+    return ids;
+  }
+
   // Schema 7 vocabulary, frozen by value and order. These are text fragments,
   // never catalog positions. The literal table is always available.
-  const setTokens = ['base','bw','dp','ecard','ex','gym','hgss','mcd','me','neo','pl','pop',
+  const setTokens = [...setNames, ...['base','bw','dp','ecard','ex','gym','hgss','mcd','me','neo','pl','pop',
     'sm','sv','swsh','xy','mtg','onepiece'].flatMap(stem =>
       ['','p',1,2,3,4,5,6,7,8,9,10,11,12].map(suffix => stem + suffix))
     .concat(['30th','30thc'], Array.from({length:12}, (_, i) => 'sv' + (i + 1) + 'pt5'),
-      Array.from({length:12}, (_, i) => 'swsh' + (i + 1) + 'tg'));
+      Array.from({length:12}, (_, i) => 'swsh' + (i + 1) + 'tg')).filter(name => !setNames.includes(name))];
   const affixTokens = ['BW','DP','GG','H','HGSS','RC','SH','SL','SM','SV','SWSH','TG','XY','-a','-b','-_A'];
 
   function writeNames(w, names, vocabulary, limit, spend) {
@@ -1774,7 +2046,7 @@
       check(!vocabulary.includes(s), 'Duplicate name encoding');
       names.push(s);
     }
-    return names.sort(compareUtf8);
+    return orderedText(names);
   }
 
   // A separate adaptive bit-length model per numeric column. Learn small
@@ -1818,7 +2090,23 @@
     if (count === 1) return;
     const dense = values[count - 1] - values[0] === count - 1;
     models.consecutive.encode(w, +dense);
-    if (!dense) for (let i = 1; i < count; i++) models.gaps.write(w, values[i] - values[i - 1]);
+    if (dense) return;
+    // On an unfamiliar set, a bounded span can beat warming up a gap
+    // model. The endpoints are already determined by first and holes.
+    if (count >= 8) {
+      const span = values[count - 1] - values[0];
+      const bounded = t => {
+        t.gamma(span - count + 1);
+        writeSelection(t, span - 1, values.slice(1, -1).map(n => n - values[0] - 1));
+      };
+      const useSpan = span <= MAX_SUBSET_ITEMS && bitCost(bounded) < bitCost(t => {
+        const trial = new Numbers(true);
+        for (let i = 1; i < count; i++) trial.write(t, values[i] - values[i - 1]);
+      });
+      w.bit(+useSpan);
+      if (useSpan) return bounded(w);
+    }
+    for (let i = 1; i < count; i++) models.gaps.write(w, values[i] - values[i - 1]);
   }
 
   function readNumbers(d, remaining, models) {
@@ -1826,6 +2114,13 @@
     check(count <= remaining, 'Too many transmitted identities');
     const values = [models.first.read(d) - 1];
     const dense = count > 1 && models.consecutive.decode(d);
+    if (!dense && count >= 8 && d.bit()) {
+      const span = d.gamma() + count - 1;
+      check(span <= MAX_SUBSET_ITEMS && values[0] + span < MAX_INT, 'Invalid collector span');
+      for (const n of readSelection(d, span - 1, count - 2)) values.push(values[0] + 1 + n);
+      values.push(values[0] + span);
+      return values;
+    }
     while (values.length < count) {
       const n = values[values.length - 1] + (dense ? 1 : models.gaps.read(d));
       check(n < MAX_INT, 'Collector number overflow');
@@ -1836,7 +2131,7 @@
 
   function encodeIdentitiesV7(w, ids) {
     check(ids.length <= MAX_IDENTITIES, 'Too many transmitted identities');
-    const spend = identityBudget(), groups = new Map(), generic = [], affixes = new Set();
+    const spend = identityBudget(), groups = new Map(), generic = [], affixes = new Set(), known = new Map();
     for (const id of ids) {
       const dash = id.lastIndexOf('-');
       const match = dash > 0 && /^([^0-9]*)([0-9]{1,10})([^0-9]*)$/.exec(id.slice(dash + 1));
@@ -1848,6 +2143,14 @@
       const set = id.slice(0, dash), [, prefix, digits, tail] = match;
       const affix = prefix + (tail ? '-' + tail : '');
       const width = digits.length > 1 && digits[0] === '0' ? digits.length : 0;
+      // Key on the stem only. Combining the set and affix could alias
+      // "cel25c--_A2" with "cel25c-2_A".
+      const spec = staticSets.get(set + '-' + prefix);
+      if (spec && tail === spec.tail && +digits > 0 && +digits <= spec.size && digits === String(+digits).padStart(spec.width, '0')) {
+        if (!known.has(spec)) known.set(spec, []);
+        known.get(spec).push(+digits - 1);
+        continue;
+      }
       if (affix) affixes.add(affix);
       if (!groups.has(set)) groups.set(set, new Map());
       const runs = groups.get(set);
@@ -1855,8 +2158,9 @@
       if (!runs.has(key)) runs.set(key, {affix, width, values: []});
       runs.get(key).values.push(Number(digits));
     }
-    const sets = [...groups.keys()].sort(compareUtf8);
-    const names = [...affixes].sort(compareUtf8);
+    writeStatic(w, known);
+    const sets = orderedText([...groups.keys()]);
+    const names = orderedText([...affixes]);
     writeTable(w, generic, MAX_IDENTITIES, spend, false, true);
     w.bit(+(sets.length > 0));
     if (!sets.length) return;
@@ -1884,7 +2188,8 @@
 
   function decodeIdentitiesV7(d) {
     const spend = identityBudget();
-    const ids = readTable(d, MAX_IDENTITIES, spend, false, true);
+    const ids = readStatic(d, spend);
+    for (const id of readTable(d, MAX_IDENTITIES - ids.length, spend, false, true)) ids.push(id);
     const grouped = d.bit();
     const sets = grouped ? readNames(d, setTokens, Math.min(MAX_SETS, MAX_IDENTITIES - ids.length), spend) : [];
     check(!grouped || sets.length, 'Empty set table');
@@ -1979,20 +2284,24 @@
   }
 
   function writeMembership(w, size, positions) {
-    let bitmap = false;
-    if (size >= 16 && positions.length * 8 >= size) {
-      const a = new ArithmeticEncoder(), b = new ArithmeticEncoder();
-      writeBitmap(a, size, positions);
-      writePositions(b, size, positions);
-      bitmap = a.position + a.pending < b.position + b.pending;
-    }
+    const k = positions.length;
+    const subset = t => {
+      const dense = 2 * (31 - Math.clz32(k)) + 1 > 32 - Math.clz32(size - 2);
+      t.bit(+dense);
+      if (dense) writeIndex(t, k - 1, size - 1);
+      else t.gamma(k);
+      writeSelection(t, size, positions);
+    };
+    const bitmap = size >= 16 && k * 8 >= size &&
+      bitCost(t => writeBitmap(t, size, positions)) < bitCost(subset);
     if (size >= 16) w.bit(+bitmap);
     if (bitmap) writeBitmap(w, size, positions);
-    else writePositions(w, size, positions);
+    else subset(w);
   }
 
   function readMembership(d, size) {
-    if (size < 16 || !d.bit()) return readSubset(d, size, d.gamma());
+    check(size > 1, 'Invalid membership');
+    if (size < 16 || !d.bit()) return readSelection(d, size, d.bit() ? readIndex(d, size - 1) + 1 : d.gamma());
     const model = Array.from({length:8}, () => new AdaptiveModel(2));
     const positions = [];
     let context = 0;
@@ -2013,6 +2322,111 @@
     return /^[0-9]{1,9}$/.test(suffix) ? Number(suffix) : 0;
   }
 
+  // Stable numeric order within each set improves prediction when e.g.
+  // "-100" preceded "-11" in text order. Only the selector column moves.
+  function productOrder(cardIds, indices) {
+    const ordered = [];
+    for (let start = 0; start < indices.length;) {
+      const first = cardIds[indices[start]];
+      const stem = first.slice(0, first.lastIndexOf('-') + 1);
+      let end = start + 1;
+      while (end < indices.length) {
+        const id = cardIds[indices[end]];
+        if (id.lastIndexOf('-') + 1 !== stem.length || !id.startsWith(stem)) break;
+        end++;
+      }
+      const group = byNumber(indices.slice(start, end), i => collectorNumber(cardIds[i]));
+      for (const i of group) ordered.push(i);
+      start = end;
+    }
+    return ordered;
+  }
+
+  function writeProduct(w, value) {
+    const large = value >= 1048576;
+    w.bit(+large);
+    if (large) w.fixed(Math.floor(value / 1048576), 20);
+    w.fixed(value % 1048576, 20);
+  }
+
+  function readProduct(d) {
+    const high = d.bit() ? d.fixed(20) : 0;
+    const value = high * 1048576 + d.fixed(20);
+    check(value > 0 && value <= 999999999999, 'Product ID overflow');
+    return value;
+  }
+
+  function writeProducts(w, cardIds, indices, products) {
+    const order = productOrder(cardIds, indices);
+    writeProduct(w, products[order[0]]);
+    if (order.length === 1) return;
+    const offsets = order.map(i => products[i] - collectorNumber(cardIds[i]));
+    const anchor = offsets.filter(n => n === offsets[0]).length > offsets.length / 2;
+    w.bit(+anchor);
+    const changes = [], deltas = [];
+    for (let j = 1; j < order.length; j++) {
+      const delta = offsets[j] - offsets[anchor ? 0 : j - 1];
+      if (delta) { changes.push(j - 1); deltas.push(delta); }
+    }
+    w.gamma(changes.length + 1);
+    if (changes.length) writeSelection(w, order.length - 1, changes);
+    deltas.forEach((delta, j) => {
+      const value = products[order[changes[j] + 1]];
+      const z = delta > 0 ? 2 * delta - 2 : -2 * delta - 1;
+      if (z < 2) w.fixed(z, 2);
+      else if (z >= 1048576) {
+        w.fixed(3, 2);
+        writeProduct(w, value);
+      } else {
+        w.fixed(2, 2);
+        const width = 31 - Math.clz32(z);
+        writeIndex(w, width - 1, 19);
+        w.fixed(z - 2 ** width, width);
+      }
+    });
+  }
+
+  function readProducts(d, cardIds, indices, rows) {
+    const order = productOrder(cardIds, indices);
+    const first = readProduct(d);
+    rows[order[0]].push(PRODUCT + first);
+    if (order.length === 1) return;
+    const anchor = d.bit(), count = d.gamma() - 1;
+    const changes = count ? readSelection(d, order.length - 1, count) : [];
+    let previous = first - collectorNumber(cardIds[order[0]]), next = 0;
+    for (let j = 1; j < order.length; j++) {
+      const i = order[j], collector = collectorNumber(cardIds[i]);
+      let n = previous + collector;
+      if (changes[next] === j - 1) {
+        next++;
+        const kind = d.fixed(2);
+        if (kind === 3) n = readProduct(d);
+        else {
+          let z = kind;
+          if (kind === 2) {
+            const width = readIndex(d, 19) + 1;
+            z = 2 ** width + d.fixed(width);
+          }
+          n += z % 2 ? -(z + 1) / 2 : z / 2 + 1;
+        }
+      }
+      check(n > 0 && n <= 999999999999, 'Product ID overflow');
+      rows[i].push(PRODUCT + n);
+      if (!anchor) previous = n - collector;
+    }
+  }
+
+  const languages = tagTokens.filter(t => t.startsWith('variant:language:'));
+
+  function disjoint(left, right) {
+    let j = 0;
+    for (const i of right) {
+      while (left[j] < i) j++;
+      if (left[j] === i) return false;
+    }
+    return true;
+  }
+
   function writeTags(w, rows, spend) {
     const columns = new Map(), indices = [], products = [];
     rows.forEach((row, i) => {
@@ -2020,7 +2434,7 @@
       for (const tag of row.variantTags) {
         if (numbers.length === 1 && numbers[0] === tag) {
           indices.push(i);
-          products.push(Number(tag.slice(PRODUCT.length)));
+          products[i] = Number(tag.slice(PRODUCT.length));
         } else {
           if (!columns.has(tag)) columns.set(tag, []);
           columns.get(tag).push(i);
@@ -2031,25 +2445,25 @@
     if (indices.length) {
       w.bit(+(indices.length === rows.length));
       if (indices.length < rows.length) writePositions(w, rows.length, indices);
-      // One common offset wins on nearly consecutive products. Otherwise
-      // predict from the previous row, so the base follows each set.
-      const offsets = indices.map((i, j) => products[j] - collectorNumber(rows[i].cardId));
-      const anchor = offsets.filter(n => n === offsets[0]).length > offsets.length / 2;
-      if (indices.length > 1) w.bit(+anchor);
-      const changed = new AdaptiveModel(2);
-      for (let j = 0; j < indices.length; j++) {
-        const diff = offsets[j] - (j ? offsets[anchor ? 0 : j - 1] : 0);
-        if (j) changed.encode(w, +(diff !== 0));
-        if (j && !diff) continue;
-        let n = diff >= 0 ? 2 * diff : -2 * diff - 1;
-        do {
-          writeIndex(w, n % 128 + (n >= 128 ? 128 : 0), 256);
-          n = Math.floor(n / 128);
-        } while (n);
+      writeProducts(w, rows.map(r => r.cardId), indices, products);
+    }
+    const language = languages.find(tag => columns.get(tag)?.length === rows.length);
+    const normal = columns.get(tagTokens[0]), holo = columns.get(tagTokens[1]);
+    const pair = !!normal && !!holo && normal.length + holo.length === rows.length && disjoint(normal, holo);
+    const common = !!language && ((!normal && !holo) || pair);
+    w.bit(+common);
+    if (common) {
+      writeIndex(w, languages.indexOf(language), languages.length);
+      columns.delete(language);
+      w.bit(+pair);
+      if (pair) {
+        writeMembership(w, rows.length, holo);
+        columns.delete(tagTokens[0]);
+        columns.delete(tagTokens[1]);
       }
     }
     const other = orderedText([...columns.keys()]);
-    writeTable(w, other, MAX_TOTAL_TAGS - products.length, spend, true);
+    writeTable(w, other, MAX_TOTAL_TAGS - indices.length, spend, true);
     let previous = [];
     for (const tag of other) {
       const positions = columns.get(tag);
@@ -2058,11 +2472,7 @@
       if (!all) {
         let complement = false;
         if (previous.length && previous.length < rows.length) {
-          let j = 0;
-          complement = previous.length + positions.length === rows.length && positions.every(i => {
-            while (previous[j] < i) j++;
-            return previous[j] !== i;
-          });
+          complement = previous.length + positions.length === rows.length && disjoint(previous, positions);
           w.bit(+complement);
         }
         if (!complement) writeMembership(w, rows.length, positions);
@@ -2078,33 +2488,35 @@
       const all = d.bit();
       total = all ? size : d.gamma();
       check(total <= size && total <= MAX_TOTAL_TAGS, 'Too many products');
-      const positions = all ? null : readSubset(d, size, total);
-      const anchor = total > 1 && d.bit(), changed = new AdaptiveModel(2);
-      let previous = 0;
-      for (let j = 0; j < total; j++) {
-        const i = all ? j : positions[j];
-        let z = 0;
-        if (!j || changed.decode(d)) {
-          for (let shift = 0; ; shift += 7) {
-            check(shift <= 35, 'Invalid product delta');
-            const byte = readIndex(d, 256);
-            z += (byte & 127) * 2 ** shift;
-            if (byte < 128) {
-              check(byte || (!shift && !j), 'Noncanonical product delta');
-              break;
-            }
-          }
-        }
-        const offset = previous + (z % 2 ? -(z + 1) / 2 : z / 2);
-        const n = offset + collectorNumber(cardIds[i]);
-        check(n > 0 && n <= 999999999999, 'Product ID overflow');
-        rows[i].push(PRODUCT + n);
-        if (!anchor || !j) previous = offset;
+      const positions = all ? Array.from({length:size}, (_, i) => i) : readSubset(d, size, total);
+      readProducts(d, cardIds, positions, rows);
+    }
+    const implicit = new Set();
+    if (d.bit()) {
+      const language = languages[readIndex(d, languages.length)];
+      const pair = d.bit();
+      total += size * (pair ? 2 : 1);
+      check(total <= MAX_TOTAL_TAGS, 'Too many variant tags');
+      implicit.add(language);
+      const holo = pair ? readMembership(d, size) : [];
+      if (pair) {
+        check(holo.length < size, 'Missing normal type');
+        implicit.add(tagTokens[0]);
+        implicit.add(tagTokens[1]);
       }
+      let j = 0;
+      rows.forEach((row, i) => {
+        row.push(language);
+        if (pair) {
+          row.push(tagTokens[holo[j] === i ? 1 : 0]);
+          if (holo[j] === i) j++;
+        }
+      });
     }
     const tags = readTable(d, MAX_TOTAL_TAGS - total, spend, true);
     let previous = [];
     for (const tag of tags) {
+      check(!implicit.has(tag), 'Duplicate common tag');
       const all = d.bit(), complement = !all && previous.length && d.bit();
       let positions = [];
       if (complement) {
@@ -2140,6 +2552,16 @@
       !r.isFirstEdition && !r.isGraded && r.rawCondition === 'NM' && !r.variantTags.length);
     w.bit(+plain);
     if (plain) return;
+    const printing = PRINTINGS_V7.indexOf(rows[0].printingType);
+    const uniform = counts.length === size && printing >= 0 && rows.every(r =>
+      r.quantity === 1 && r.printingType === rows[0].printingType &&
+      !r.isFirstEdition && !r.isGraded && r.rawCondition === 'NM');
+    w.bit(+uniform);
+    if (uniform) {
+      writeIndex(w, printing, PRINTINGS_V7.length);
+      writeTags(w, rows, spend);
+      return;
+    }
     const multiple = positions(counts, n => n > 1);
     w.bit(+!multiple.length);
     if (multiple.length) {
@@ -2174,6 +2596,16 @@
     const spend = identityBudget();
     if (d.bit()) return ids.map(cardId => ({cardId, quantity:1, printingType:'Standard', isFirstEdition:false,
       isGraded:false, gradeScoreTenths:null, rawCondition:'NM', variantTags:[]}));
+    if (d.bit()) {
+      const printingType = PRINTINGS_V7[readIndex(d, PRINTINGS_V7.length)];
+      const tags = readTags(d, ids, spend), spendText = rowTextBudget();
+      return ids.map((cardId, i) => {
+        const row = {cardId, quantity:1, printingType, isFirstEdition:false, isGraded:false,
+          gradeScoreTenths:null, rawCondition:'NM', variantTags:tags[i].sort(compareUtf8)};
+        spendText(row);
+        return row;
+      });
+    }
     const counts = Array(ids.length).fill(1);
     let size = ids.length;
     if (!d.bit()) for (const i of readSubset(d, ids.length, d.gamma())) {
@@ -2231,10 +2663,12 @@
       requireSchema(schemaVersion);
       check(Array.isArray(extensions) && extensions.length <= MAX_EXTENSIONS, 'Invalid share extension count');
       const asset = uleb(catalogAssetVersion);
-      // #1 uses AAAA0ESD. Asset values 0..14 fit inline, 15 escapes to
-      // ULEB. Bit 3 separates frames from legacy MS and zlib headers.
-      const flags = Math.min(catalogAssetVersion, 15) << 4 | (extensions.length ? 4 : 0) | (schemaVersion === 7 ? 2 : 0);
-      const header = link ? [flags, ...(catalogAssetVersion >= 15 ? asset : [])] : [77, 83, 1, 1, schemaVersion, ...asset];
+      // #1 HHHH0ESD. For schema 7 the high nibble is the start of
+      // the arithmetic stream. Schema 6 has its inline asset number here.
+      const packed = link && schemaVersion === 7;
+      const flags = (extensions.length ? 4 : 0) | (packed ? 2 : Math.min(catalogAssetVersion, 15) << 4);
+      const header = link ? [flags, ...(!packed && catalogAssetVersion >= 15 ? asset : [])] :
+        [77, 83, 1, 1, schemaVersion, ...asset];
       const byId = new Map();
       for (const row of normalizeRows(entries)) {
         if (!byId.has(row.cardId)) byId.set(row.cardId, []);
@@ -2246,11 +2680,23 @@
         const variants = encodeIdentities(writer, ids).map(id => byId.get(id));
         encodePhysicalRows(writer, variants.map(rows => rows.length), variants.flat());
       } else {
+        if (packed) {
+          writer.fixed(0, 4);
+          writer.bit(+(catalogAssetVersion !== 0));
+          if (catalogAssetVersion !== 0) {
+            writer.bit(+(catalogAssetVersion !== 14));
+            if (catalogAssetVersion !== 14) for (const byte of asset) writer.fixed(byte, 8);
+          }
+        }
         encodeIdentitiesV7(writer, ids);
         const variants = [...byId.values()];
         encodePhysicalRowsV7(writer, variants.map(rows => rows.length), variants.flat());
       }
-      const core = writer.finish();
+      let core = writer.finish(schemaVersion === 7);
+      if (packed) {
+        header[0] |= core[0] << 4;
+        core = core.subarray(1);
+      }
       const chunks = link && !extensions.length ? [header, core] : [header, uleb(core.length), core, uleb(extensions.length)];
       let previous = 0;
       let total = 0;
@@ -2289,22 +2735,31 @@
         // MS v1 schemas 0 through 6 share the original arithmetic core.
         if (schemaVersion > 6) requireSchema(schemaVersion);
         catalogAssetVersion = cursor.uleb();
+      } else if (flags & 2) {
+        schemaVersion = 7;
       } else {
-        schemaVersion = flags & 2 ? 7 : 6;
+        schemaVersion = 6;
         catalogAssetVersion = flags >>> 4;
         if (catalogAssetVersion === 15) {
           catalogAssetVersion = cursor.uleb();
           check(catalogAssetVersion >= 15, 'Noncanonical asset version');
         }
       }
-      const metadata = {schemaVersion, catalogAssetVersion};
+      const packed = flags !== null && schemaVersion === 7;
       const delimited = flags === null || (flags & 4);
       const coreSize = delimited ? cursor.uleb() : bytes.length - cursor.position;
-      check(coreSize > 0 && coreSize <= MAX_CORE_BYTES, 'Invalid core length');
-      const core = cursor.read(coreSize);
+      check(coreSize > 0, INCOMPLETE);
+      check(coreSize + Number(packed) <= MAX_CORE_BYTES, 'Invalid core length');
+      let core = cursor.read(coreSize);
+      if (packed) {
+        const joined = new Uint8Array(coreSize + 1);
+        joined[0] = flags >>> 4;
+        joined.set(core, 1);
+        core = joined;
+      }
 
       const count = delimited ? cursor.uleb() : 0;
-      check(flags === null || !delimited || count, 'Missing extensions');
+      check(flags === null || !delimited || count, INCOMPLETE);
       check(count <= MAX_EXTENSIONS, 'Too many share extensions');
       const extensions = [];
       let previous = 0;
@@ -2320,10 +2775,19 @@
       }
       check(cursor.position === bytes.length, 'Trailing bytes after share payload');
 
-      const decoder = new ArithmeticDecoder(core);
+      const decoder = new ArithmeticDecoder(core, packed ? 4 : 0);
+      if (packed) {
+        if (!decoder.bit()) catalogAssetVersion = 0;
+        else if (!decoder.bit()) catalogAssetVersion = 14;
+        else {
+          catalogAssetVersion = readUleb(() => decoder.fixed(8));
+          check(catalogAssetVersion !== 0 && catalogAssetVersion !== 14, 'Noncanonical asset version');
+        }
+      }
+      const metadata = {schemaVersion, catalogAssetVersion};
       const entries = schemaVersion <= 6 ? decodePhysicalRows(decoder, decodeIdentities(decoder)) :
         decodePhysicalRowsV7(decoder, decodeIdentitiesV7(decoder));
-      decoder.requireFinished();
+      decoder.requireFinished(schemaVersion === 7);
       const manifest = { metadata, encodingMode: 'IDENTITY_ARITH_V1', entries };
       if (extensions.length) manifest.extensions = extensions;
       return manifest;
@@ -2346,7 +2810,7 @@
   };
 
   async function decodeManifestPayload(bytes) {
-    check(bytes.length, 'Empty share payload');
+    check(bytes.length, INCOMPLETE);
     const flags = bytes[0];
     if (!(flags & 8)) {
       const body = bytes.subarray(1);
@@ -2386,9 +2850,13 @@
   async function decodeShare(input) {
     // Session tabs store the bare fragment. Do not treat ordinary numbers
     // in pasted prose as links.
-    const text = validInput(input) ? input.trim() : '';
+    const text = validInput(input) ? stripFormats(input).trim() : '';
+    // Explicit import can explain a damaged bare fragment. Automatic
+    // clipboard detection still requires a verified CRC for hashtags.
+    const bare = text.startsWith('#1') ? text.slice(1) : text;
     const candidate = resolveCandidate(findCandidate(input)) ??
-      (text.startsWith('1') ? {code:compactCode(text)} : null);
+      (bare.startsWith('1') ? {code:compactCode(bare)} : null);
+    if (!candidate && uriCode(text) === '1') throw new Error(INCOMPLETE);
     check(candidate, 'Paste a Miror share link or legacy Sigil code.');
     const {code} = candidate;
     const bytes = candidate.bytes ?? decodeTransport(code);

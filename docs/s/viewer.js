@@ -1587,7 +1587,8 @@
       if (active && !$('sheet').open) showLoader()
       const reason = (error.message || 'Invalid code').replace(/[.!]+$/, '')
       $('loadError').textContent = reason.slice(0,200) +
-        (error instanceof RangeError ? '.' : '. Check that you pasted the entire link or code.')
+        (error instanceof RangeError || /^(Incomplete|Corrupted) /.test(reason) ? '.' :
+          '. Check that you pasted the entire link or code.')
       $('code').focus()
     } finally {
       if (token === operation) setLoading(false)

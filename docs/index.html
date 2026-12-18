@@ -1789,7 +1789,7 @@
       }
     })();
   </script>
-  <script defer src="/s/sigil-codec.js?v=12"></script>
+  <script defer src="/s/sigil-codec.js?v=13"></script>
   <script>
     const binderForm = document.getElementById('binderForm');
     const binderInput = document.getElementById('binderInput');
@@ -1814,8 +1814,12 @@
       try {
         const {shareCode} = await MirorSigil.decodeShare(value);
         if (binderInput.value === value) location.assign('/s/#' + shareCode);
-      } catch {
-        if (binderInput.value === value) showBinderError('Check the link or code and paste it again.');
+      } catch (error) {
+        if (binderInput.value === value) {
+          const reason = error?.message || '';
+          showBinderError(/^(Incomplete|Corrupted) /.test(reason) ? reason :
+            'Check the link or code and paste it again.');
+        }
       } finally {
         button.disabled = false;
       }
