@@ -59,72 +59,78 @@
     if (!valid) throw new Error(message);
   }
 
-  const symbols = PRACTICAL_V1_SYMBOLS;
-  const digitIndex = new Map(Array.from(symbols, (s, i) => [s, i]));
-  const radix = symbols.length;
-  const groupRadix = BigInt(radix) ** 4n;
+  const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+  const digitIndex = new Map(Array.from(PRACTICAL_V1_SYMBOLS, (s, i) => [s, i]));
+  const asciiIndex = new Map(Array.from(BASE62, (s, i) => [s, i]));
   const hexByte = Array.from({ length: 256 }, (_, n) => n.toString(16).padStart(2, '0'));
 
-  // Process four base-2028 digits per BigInt operation. A group fits exactly
-  // in a Number (2028^4 < 2^44). Leading zero bytes are counted separately.
-  const BaseNCodec = {
-    encode(bytes) {
-      let zeros = 0;
-      while (bytes[zeros] === 0) zeros++;
-      const start = symbols[0].repeat(zeros);
-      if (zeros === bytes.length) return start;
-      const value = BigInt('0x' + Array.from(bytes.subarray(zeros), byte => hexByte[byte]).join(''));
-      // Split at powers of two groups so a large compatible code needs only
-      // logarithmically many passes over its digits during conversion.
-      const levels = [groupRadix];
-      while (levels[levels.length - 1] <= value) {
-        levels.push(levels[levels.length - 1] ** 2n);
-      }
-      const digits = [];
-      function emit(block, level, padded) {
-        if (level < 0) {
-          let group = Number(block);
-          let part = '';
-          for (let i = 0; i < 4 && (padded || group); i++) {
-            part = symbols[group % radix] + part;
-            group = Math.floor(group / radix);
+  // Four base-2028 or eight base-62 digits fit exactly in a Number. Preserve
+  // one zero digit per leading zero byte, then convert the big-endian integer.
+  function createBaseNCodec(symbols, width, index) {
+    const radix = symbols.length;
+    const groupRadix = BigInt(radix) ** BigInt(width);
+    return {
+      encode(bytes) {
+        let zeros = 0;
+        while (bytes[zeros] === 0) zeros++;
+        const start = symbols[0].repeat(zeros);
+        if (zeros === bytes.length) return start;
+        const value = BigInt('0x' + Array.from(bytes.subarray(zeros), byte => hexByte[byte]).join(''));
+        // Split at powers of two groups so a large compatible code needs only
+        // logarithmically many passes over its digits during conversion.
+        const levels = [groupRadix];
+        while (levels[levels.length - 1] <= value) {
+          levels.push(levels[levels.length - 1] ** 2n);
+        }
+        const digits = [];
+        function emit(block, level, padded) {
+          if (level < 0) {
+            let group = Number(block);
+            let part = '';
+            for (let i = 0; i < width && (padded || group); i++) {
+              part = symbols[group % radix] + part;
+              group = Math.floor(group / radix);
+            }
+            digits.push(part);
+            return;
           }
-          digits.push(part);
-          return;
+          const divisor = levels[level];
+          const high = block / divisor;
+          if (high || padded) emit(high, level - 1, padded);
+          emit(block % divisor, level - 1, padded || high > 0n);
         }
-        const divisor = levels[level];
-        const high = block / divisor;
-        if (high || padded) emit(high, level - 1, padded);
-        emit(block % divisor, level - 1, padded || high > 0n);
-      }
-      emit(value, levels.length - 2, false);
-      return start + digits.join('');
-    },
+        emit(value, levels.length - 2, false);
+        return start + digits.join('');
+      },
 
-    decode(body) {
-      let zeros = 0;
-      while (body[zeros] === symbols[0]) zeros++;
-      if (zeros === body.length) return new Uint8Array(zeros);
-      let value = 0n;
-      let group = 0;
-      for (let i = zeros; i < body.length; i++) {
-        const digit = digitIndex.get(body[i]);
-        check(digit !== undefined, 'Unknown Sigil symbol at offset ' + i);
-        group = group * radix + digit;
-        if ((body.length - i - 1) % 4 === 0) {
-          value = value * groupRadix + BigInt(group);
-          group = 0;
+      decode(body) {
+        let zeros = 0;
+        while (body[zeros] === symbols[0]) zeros++;
+        if (zeros === body.length) return new Uint8Array(zeros);
+        let value = 0n;
+        let group = 0;
+        for (let i = zeros; i < body.length; i++) {
+          const digit = index.get(body[i]);
+          check(digit !== undefined, 'Unknown share symbol at offset ' + i);
+          group = group * radix + digit;
+          if ((body.length - i - 1) % width === 0) {
+            value = value * groupRadix + BigInt(group);
+            group = 0;
+          }
         }
+        let hex = value.toString(16);
+        if (hex.length % 2) hex = '0' + hex;
+        const bytes = new Uint8Array(zeros + hex.length / 2);
+        for (let i = 0; i < hex.length; i += 2) {
+          bytes[zeros + i / 2] = parseInt(hex.slice(i, i + 2), 16);
+        }
+        return bytes;
       }
-      let hex = value.toString(16);
-      if (hex.length % 2) hex = '0' + hex;
-      const bytes = new Uint8Array(zeros + hex.length / 2);
-      for (let i = 0; i < hex.length; i += 2) {
-        bytes[zeros + i / 2] = parseInt(hex.slice(i, i + 2), 16);
-      }
-      return bytes;
-    }
-  };
+    };
+  }
+
+  const BaseNCodec = createBaseNCodec(PRACTICAL_V1_SYMBOLS, 4, digitIndex);
+  const Base62Codec = createBaseNCodec(BASE62, 8, asciiIndex);
 
   function crc32(bytes) {
     let crc = -1;
@@ -150,14 +156,29 @@
     return payload;
   }
 
-  function brandedCode(bytes) {
-    check(bytes.length <= MAX_COMPAT_CHARS, 'Sigil Code is too long');
-    return 'Miror:' + BaseNCodec.encode(withChecksum(bytes));
-  }
+  // Match the largest legacy Compatible Code (49,140 bytes including CRC).
+  // 1 + ceil(49140 * 8 / log2(62)) includes the transport version digit.
+  const MAX_ASCII_CHARS = 66_026;
+  const MAX_PAYLOAD_BYTES = 49_136;
+  const AsciiCodeCodec = {
+    encode(bytes) {
+      check(bytes.length <= MAX_PAYLOAD_BYTES, 'Share link is too long');
+      return '1' + Base62Codec.encode(withChecksum(bytes));
+    },
+
+    decode(code) {
+      check(code.length <= MAX_ASCII_CHARS, 'Share link is too long');
+      check(code.startsWith('1') && /^[0-9A-Za-z]+$/.test(code), 'Invalid share link');
+      const payload = Base62Codec.decode(code.slice(1));
+      check(payload.length <= MAX_PAYLOAD_BYTES + 4, 'Share link is too long');
+      return verifyChecksum(payload);
+    }
+  };
 
   const SigilCodeCodec = {
     encode(bytes) {
-      const code = brandedCode(bytes);
+      check(bytes.length <= MAX_COMPAT_CHARS, 'Sigil Code is too long');
+      const code = 'Miror:' + BaseNCodec.encode(withChecksum(bytes));
       check(code.length <= MAX_SIGIL_CHARS, 'Sigil Code is too long');
       return code;
     },
@@ -222,7 +243,7 @@
 
   // ShareCodeLinks.kt matches the boundary before decoding any URL escapes.
   // Only the scheme and host are case-insensitive.
-  const prefixes = ['Miror:', 'M:', 'MIROR-SIGIL:', COMPAT_PREFIX];
+  const prefixes = ['Miror:', 'M:', 'MIROR-SIGIL:', COMPAT_PREFIX, '1'];
   const authority = /^(https?:\/\/(?:www\.)?miror\.dog|miror:\/\/(?:s|sigil))(?=[/?#]|$)/i;
   const rawStart = /(?:^|[(:<\[{"'“‘\x60])(?=(?:Miror|M|MIROR-SIGIL|MIROR-COMPAT-1)(?::|%3[Aa]))/;
   const whitespace = /[\p{Z}\t-\r\u001c-\u001f]/u;
@@ -283,6 +304,11 @@
   const tokens = /[^\s\p{Z}]+/gu;
 
   function compactCode(text) {
+    if (text.startsWith('1')) {
+      // Keep invalid URL-code characters for strict rejection. Strip only
+      // surrounding chat punctuation, and join encoded line breaks.
+      return text.replace(whitespaceRuns, '').replace(/[.,!?;)\]}>»"'”’\x60]+$/u, '');
+    }
     const prefix = prefixes.find(p => text.startsWith(p));
     let code = prefix;
     let separated = false;
@@ -328,13 +354,17 @@
     return !code.endsWith(':') && prefixes.some(p => code.startsWith(p) && code.length > p.length);
   }
 
+  const whitespaceRuns = /[\p{Z}\t-\r\u001c-\u001f]+/gu;
+  const validToken = code => hasPayload(code) && (!code.startsWith('1') ||
+    (code.length <= MAX_ASCII_CHARS && /^[0-9A-Za-z]+$/.test(code)));
+
   const validInput = input => typeof input === 'string' && input.length <= 1024 * 1024;
 
   function extractMirorCodeFromDeepLinkUri(uri) {
     if (!validInput(uri)) return null;
     const start = uriCode(uri);
     const code = start && compactCode(start);
-    return code && hasPayload(code) ? code : null;
+    return code && validToken(code) ? code : null;
   }
 
   // Only pasted URLs can continue across whitespace. Platform callbacks still
@@ -348,7 +378,7 @@
       tail = tail.slice(first.index + first[0].length);
     }
     const code = compactCode(initial);
-    if (!hasPayload(code)) return null;
+    if (!validToken(code)) return null;
     return {code, tail: initial === code ? tail : ''};
   }
 
@@ -357,11 +387,10 @@
   function resolveCandidate(candidate) {
     if (!candidate?.tail) return candidate;
     const {code, tail} = candidate;
-    const compatible = code.startsWith(COMPAT_PREFIX);
-    const codec = compatible ? SafeCodeCodec : SigilCodeCodec;
+    const alphabet = code.startsWith('1') ? BASE62 : code.startsWith(COMPAT_PREFIX) ? BASE64URL : null;
     function verify(text) {
       try {
-        return {code:text, bytes:codec.decode(text)};
+        return {code:text, bytes:decodeTransport(text)};
       } catch {
         return null;
       }
@@ -378,7 +407,7 @@
       if (/^[\s\p{Z}]+$/u.test(decoded)) continue;
       let length = 0;
       while (length < decoded.length &&
-          (compatible ? BASE64URL.includes(decoded[length]) : digitIndex.has(decoded[length]))) length++;
+          (alphabet ? alphabet.includes(decoded[length]) : digitIndex.has(decoded[length]))) length++;
       if (!length) break;
       const lineBreak = /[\r\n]/.test(tail.slice(previousEnd, part.index));
       if (joined.length === code.length) {
@@ -410,14 +439,20 @@
 
   function findCandidate(input) {
     if (!validInput(input)) return null;
+    const trimmed = input.trimStart();
+    // Avoid treating card numbers such as "#1 Pikachu" as wrapped links.
+    if (/^[?#]/.test(trimmed) && !/^#1\S{0,3}(?:\s|$)/.test(trimmed)) input = SHARE_PAGE + trimmed;
+    else if (/^\/s[/?#]/.test(trimmed)) input = SHARE_ORIGIN + trimmed;
     // A bare prefix can label a complete share link later in the message.
     let fallback = null, wrappedUrl = false, tailStart = 0, tailEnd = input.length;
     for (const token of input.matchAll(tokens)) {
       const text = token[0];
-      if (text.includes('://')) {
+      let uri = text.replace(/^[(<\[{"'“‘\x60]*/, '').replace(/^Code:/, '');
+      if (/^(?:www\.)?miror\.dog\//i.test(uri)) uri = 'https://' + uri;
+      if (uri.includes('://')) {
         // An unrelated URI cannot expose a raw code or continue an earlier one.
         tailEnd = Math.min(tailEnd, token.index);
-        const start = uriCode(text.replace(/^[(<\[{"'“‘\x60]*/, '').replace(/^Code:/, ''));
+        const start = uriCode(uri);
         if (!start) continue;
         if (hasPayload(start)) {
           const candidate = pastedUrlCandidate(start, input, token.index + text.length);
@@ -454,6 +489,7 @@
   const SHARE_PAGE = SHARE_ORIGIN + '/s/';
 
   function decodeTransport(code) {
+    if (code.startsWith('1')) return AsciiCodeCodec.decode(code);
     const codec = code.startsWith(COMPAT_PREFIX) ? SafeCodeCodec : SigilCodeCodec;
     return codec.decode(code);
   }
@@ -462,22 +498,19 @@
     return SafeCodeCodec.encode(decodeTransport(code.trim()));
   }
 
-  // Keep the original wire bytes, including compression and extensions. The
-  // limit applies to the full Sigil before browsers escape its URL fragment.
-  function shareCodes(code, bytes = decodeTransport(code)) {
-    const branded = code.startsWith('Miror:') ? code.normalize('NFC') : brandedCode(bytes);
-    const sigilCode = branded.length <= MAX_SIGIL_CHARS ? branded : null;
-    const compatibleCode = SafeCodeCodec.encode(bytes);
-    const shareCode = sigilCode ?? compatibleCode;
-    return {sigilCode, compatibleCode, shareCode, shareLink: SHARE_PAGE + '#' + shareCode};
+  // Preserve the original wire bytes, including compression and extensions.
+  function shareCodes(bytes, code = '') {
+    const shareCode = code.startsWith('1') ? code : AsciiCodeCodec.encode(bytes);
+    return {shareCode, shareLink: SHARE_PAGE + '#' + shareCode};
   }
 
   function toShareCode(code) {
-    return shareCodes(code.trim()).shareCode;
+    const extracted = extractMirorCodeFromInput(code);
+    return shareCodes(decodeTransport(extracted), extracted).shareCode;
   }
 
   function formatMirorShareLink(code) {
-    return shareCodes(code.trim()).shareLink;
+    return SHARE_PAGE + '#' + toShareCode(code);
   }
 
   const TOO_LARGE = 'Share envelope is too large';
@@ -1865,7 +1898,9 @@
       const type = cursor.read(1)[0];
       check(type === 1, 'Unsupported adaptive share type ' + type);
       const schemaVersion = cursor.uleb();
-      requireSchema(schemaVersion);
+      // MS v1 initially treated the schema as metadata. All versions
+      // through 6 used the same arithmetic core.
+      if (schemaVersion > 6) requireSchema(schemaVersion);
       const metadata = { schemaVersion, catalogAssetVersion: cursor.uleb() };
       const coreSize = cursor.uleb();
       check(coreSize > 0 && coreSize <= MAX_CORE_BYTES, 'Invalid core length');
@@ -1888,7 +1923,7 @@
       check(cursor.position === bytes.length, 'Trailing bytes after share payload');
 
       const decoder = new ArithmeticDecoder(core);
-      const entries = schemaVersion === 6 ? decodePhysicalRows(decoder, decodeIdentities(decoder)) :
+      const entries = schemaVersion <= 6 ? decodePhysicalRows(decoder, decodeIdentities(decoder)) :
         decodePhysicalRowsV7(decoder, decodeIdentitiesV7(decoder));
       decoder.requireFinished();
       const manifest = { metadata, encodingMode: 'IDENTITY_ARITH_V1', entries };
@@ -1928,12 +1963,11 @@
     const raw = ShareManifestBinaryCodec.encode(manifest);
     const compressed = isNode || typeof CompressionStream !== 'undefined' ? await compress(raw) : raw;
     const bytes = compressed.length < raw.length ? compressed : raw;
-    const { shareCode, compatibleCode: compatCode, shareLink } = shareCodes('', bytes);
-    return { bytes, shareCode, compatCode, shareLink };
+    return {bytes, ...shareCodes(bytes)};
   }
 
   // encodeShare pins a schema. For automatic selection a dictionary or
-  // transport limit may rule out just one candidate. Equal rune counts favor v6.
+  // transport limit may rule out just one candidate. Equal byte counts favor v6.
   async function encodeBestShare(manifest) {
     const {metadata = {}} = manifest;
     if (metadata.schemaVersion !== undefined) requireSchema(metadata.schemaVersion);
@@ -1942,25 +1976,21 @@
       return {...encoded, schemaVersion};
     }));
     if (legacy.status === 'fulfilled' && (current.status === 'rejected' ||
-        legacy.value.shareCode.length <= current.value.shareCode.length)) return legacy.value;
+        legacy.value.bytes.length <= current.value.bytes.length)) return legacy.value;
     if (current.status === 'rejected') throw current.reason;
     return current.value;
   }
 
   async function decodeShare(input) {
-    // A pasted fragment, query or /s/ path is relative to the viewer. Keep
-    // platform URI recognition strict and never resolve a supplied authority.
-    if (validInput(input)) {
-      const text = input.trimStart();
-      if (/^[?#]/.test(text)) input = SHARE_PAGE + text;
-      else if (/^\/s[/?#]/.test(text)) input = SHARE_ORIGIN + text;
-    }
-    const candidate = resolveCandidate(findCandidate(input));
-    check(candidate, 'Paste a Miror Sigil, Compatible Code or share link.');
+    // Session tabs store the bare fragment. Do not treat ordinary numbers
+    // in pasted prose as links.
+    const text = validInput(input) ? input.trim() : '';
+    const candidate = /^1[0-9A-Za-z]+$/.test(text) ? {code:text} : resolveCandidate(findCandidate(input));
+    check(candidate, 'Paste a Miror share link or legacy Sigil code.');
     const {code} = candidate;
     const bytes = candidate.bytes ?? decodeTransport(code);
     const manifest = await decodeManifestPayload(bytes);
-    return { ...manifest, bytes, ...shareCodes(code, bytes) };
+    return { ...manifest, bytes, ...shareCodes(bytes, code) };
   }
 
   function sameResolution(a, b) {
@@ -2046,9 +2076,15 @@
     return result;
   }
 
+  // Unknown extensions may refer to the original row order. Earlier MS v1
+  // schemas without extensions can safely migrate to the shortest writer.
+  function canCompact({metadata, extensions}) {
+    const version = metadata.schemaVersion;
+    return !extensions?.length && Number.isInteger(version) && version >= 0 && version <= CURRENT_SCHEMA_VERSION;
+  }
+
   function compactShareManifest({metadata, encodingMode, entries, extensions}, resolve) {
-    // Unknown extensions may refer to the original row order.
-    if (extensions?.length || ![6, CURRENT_SCHEMA_VERSION].includes(metadata.schemaVersion)) {
+    if (!canCompact({metadata, extensions})) {
       return {metadata, encodingMode, entries, extensions};
     }
     return {metadata:{...metadata, schemaVersion:CURRENT_SCHEMA_VERSION}, encodingMode,
@@ -2072,7 +2108,7 @@
   // transport round trip, including quantities and all condition fields,
   // against the exact pruning decisions approved for those source rows.
   async function compactShare(decoded, resolve, previous = decoded) {
-    if (decoded.extensions?.length || ![6, CURRENT_SCHEMA_VERSION].includes(decoded.metadata.schemaVersion)) return decoded;
+    if (!canCompact(decoded)) return decoded;
     const lean = compactShareManifest(decoded, resolve);
     const best = stillEquivalent(previous, decoded, lean, resolve) ? previous : decoded;
     if (best !== decoded && verifiedRows.get(best).rows.every((row, i) => !comparePhysical(row, lean.entries[i]))) {
@@ -2106,7 +2142,7 @@
     encodeShare, encodeBestShare, compress, ArithmeticEncoder, encodeIdentities, encodePhysicalRows,
     decodeShare, extractMirorCodeFromInput, extractMirorCodeFromDeepLinkUri,
     isMirorShareLinkOrCode, toCompatibleCode, toShareCode, formatMirorShareLink, decompress,
-    BaseNCodec, SigilCodeCodec, SafeCodeCodec, ShareManifestBinaryCodec, AdaptiveIdentityCodec,
+    BaseNCodec, Base62Codec, AsciiCodeCodec, SigilCodeCodec, SafeCodeCodec, ShareManifestBinaryCodec, AdaptiveIdentityCodec,
     PRACTICAL_V1_SYMBOLS, MAX_ENVELOPE_BYTES
   };
   if (isNode) module.exports = api;

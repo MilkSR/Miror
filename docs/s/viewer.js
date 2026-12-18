@@ -1290,16 +1290,16 @@
   }
 
   function setShare(binder, decoded, key) {
-    const {shareCode, shareLink, compatibleCode} = decoded
+    // The codec emits the same versioned ASCII fragment for every input format.
+    const {shareCode, shareLink} = decoded
     if (binder.code !== shareCode) {
       binder.aliases = [...new Set([binder.code,...binder.aliases])].filter(c => c !== shareCode)
     }
-    Object.assign(binder,{code:shareCode, shareCode, shareLink, compatCode:compatibleCode, key})
+    Object.assign(binder,{code:shareCode, shareCode, shareLink, key})
   }
 
   function publishShare() {
     $('openApp').setAttribute('href','miror://s#' + active.shareCode)
-    $('copyCode').lastChild.textContent = active.shareCode === active.compatCode ? 'Copy Code' : 'Copy Sigil'
     persist()
   }
 
@@ -1433,7 +1433,7 @@
       tab.append(select,close)
       nav.append(tab)
     }
-    const add = element('button','plain','+ Load Code')
+    const add = element('button','plain','+ Add Binder')
     add.onclick = showLoader
     nav.append(add)
     nav.querySelector('.active')?.scrollIntoView({block:'nearest',inline:'nearest'})
@@ -1489,7 +1489,7 @@
   let operation = 0
   function setLoading(busy) {
     $('sample').disabled = $('submit').disabled = busy
-    $('submit').firstChild.textContent = busy ? 'Loading… ' : 'Load Sigil '
+    $('submit').firstChild.textContent = busy ? 'Loading… ' : 'View '
   }
 
   function updateStats() {
@@ -1587,7 +1587,7 @@
       if (active && !$('sheet').open) showLoader()
       const reason = (error.message || 'Invalid code').replace(/[.!]+$/, '')
       $('loadError').textContent = reason.slice(0,200) +
-        (error instanceof RangeError ? '.' : '. Check the complete Sigil or share link.')
+        (error instanceof RangeError ? '.' : '. Check that you pasted the entire link or code.')
       $('code').focus()
     } finally {
       if (token === operation) setLoading(false)
@@ -2189,7 +2189,8 @@
     setTimeout(() => URL.revokeObjectURL(anchor.href),30000)
   }
 
-  async function copy(value,label) {
+  async function copyLink() {
+    const value = active.shareLink
     try {
       await navigator.clipboard.writeText(value)
     } catch {
@@ -2203,11 +2204,11 @@
       try { ok = document.execCommand('copy') } catch { /* Offer manual copy below. */ }
       area.remove()
       if (!ok) {
-        window.prompt('Copy ' + label,value)
+        window.prompt('Copy Link',value)
         return
       }
     }
-    notify(label + ' copied')
+    notify('Link copied')
   }
 
   $('getApp').onclick = () => { $('install').hidden = !$('install').hidden }
@@ -2221,8 +2222,7 @@
   document.addEventListener('visibilitychange',() => {
     if (document.hidden) clearTimeout(installTimeout)
   })
-  $('copyLink').onclick = () => copy(active.shareLink,'Link')
-  $('copyCode').onclick = () => copy(active.shareCode,active.shareCode === active.compatCode ? 'Compatible Code' : 'Sigil')
+  $('copyLink').onclick = copyLink
   $('loader').onsubmit = event => {
     event.preventDefault()
     openCode($('code').value)

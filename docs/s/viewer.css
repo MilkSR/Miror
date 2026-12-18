@@ -260,6 +260,12 @@ dialog::backdrop { background: #000b }
   .group .row { gap: 7px }
   .group .meta { font-size: 13px }
 }
+@media (max-width: 480px) {
+  .paste { flex-direction: column; gap: 5px; padding: 5px; border-radius: 22px }
+  .paste input { flex: none; width: 100%; height: 40px; padding-inline: 8px }
+  .paste input::placeholder { font-size: min(4vw, 16px) }
+  .paste .pill { width: 100% }
+}
 @media (max-width: 390px) {
   .paste .pill svg, .headerActions svg { display: none }
   .tools .pill:not(.search) { font-size: 12px; padding-inline: 7px }

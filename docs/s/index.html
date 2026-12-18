@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Shared Miror Collection</title>
-  <meta name="description" content="Open a Miror Sigil to browse a shared Pokémon card collection, compare prices and export a binder to CSV.">
+  <meta name="description" content="Open a Miror share link to browse a shared Pokémon card collection, compare prices and export a binder to CSV.">
   <meta name="theme-color" content="#08090d">
   <meta name="referrer" content="no-referrer">
   <meta name="apple-itunes-app" content="app-id=6847431306">
@@ -28,9 +28,9 @@
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400..700&display=swap">
-  <link rel="stylesheet" href="/s/viewer.css?v=9">
-  <script defer src="/s/sigil-codec.js?v=9"></script>
-  <script defer src="/s/viewer.js?v=9" data-catalog="./catalog.json"
+  <link rel="stylesheet" href="/s/viewer.css?v=10">
+  <script defer src="/s/sigil-codec.js?v=10"></script>
+  <script defer src="/s/viewer.js?v=10" data-catalog="./catalog.json"
     data-prices="./prices.json"
     data-prices-upgrade="https://raw.githubusercontent.com/MilkSR/Miror/web-prices/prices.json"
     data-upgrade="https://raw.githubusercontent.com/MilkSR/Miror/main/docs/s/catalog.json"></script>
@@ -46,7 +46,6 @@
       <symbol id="out" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
       <symbol id="binder" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M9 3v18M2 8h4m-4 8h4m7-8h3"/></symbol>
       <symbol id="link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7 7l2-2"/></symbol>
-      <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 4a2 2 0 0 0-2-1H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></symbol>
       <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
       <symbol id="sort" viewBox="0 0 24 24"><path d="M7 4v16m-4-4 4 4 4-4M17 20V4m4 4-4-4-4 4"/></symbol>
     </defs>
@@ -55,26 +54,26 @@
   <header>
     <div class="wrap row">
       <a class="brand" href="/" aria-label="Miror home"><img src="/icon-192.png" alt="" width="36" height="36"><span class="miror-wordmark">Miror</span></a>
-      <span class="product">Sigil Viewer</span>
+      <span class="product">Binder Viewer</span>
       <div class="row push headerActions">
         <button id="getApp" class="pill" aria-controls="install">Get Miror <svg><use href="#out"/></svg></button>
-        <button id="add" class="pill" hidden><svg><use href="#plus"/></svg> Load Sigil</button>
+        <button id="add" class="pill" hidden aria-controls="sheet"><svg><use href="#plus"/></svg> Paste</button>
       </div>
     </div>
   </header>
 
   <main class="wrap">
-    <noscript>Turn on JavaScript to decode a Sigil in your browser.</noscript>
+    <noscript>Turn on JavaScript to open a Miror share link in your browser.</noscript>
     <section id="welcome">
       <div class="fan" id="fan" aria-hidden="true"></div>
       <h1>View a shared binder</h1>
-      <p>Paste a Miror Sigil or share link to explore the cards inside.</p>
+      <p>Paste a Miror share link or legacy Sigil code to explore the cards inside.</p>
       <div id="homeForm">
         <form id="loader">
           <div class="paste">
             <svg><use href="#link"/></svg>
-            <input id="code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Miror Sigil, compatible code or share link" placeholder="Paste a Miror link or Sigil code" required>
-            <button class="pill primary" type="submit" id="submit">Load Sigil <svg><use href="#arrow"/></svg></button>
+            <input id="code" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Miror share link or legacy Sigil code" placeholder="Miror share link or legacy Sigil code" required>
+            <button class="pill primary" type="submit" id="submit">View <svg><use href="#arrow"/></svg></button>
           </div>
           <p role="alert" class="error" id="loadError"></p>
         </form>
@@ -90,9 +89,8 @@
           <p id="stats"></p>
         </div>
         <div class="row actions">
-          <a class="pill primary" id="openApp">Open in Miror <svg><use href="#out"/></svg></a>
-          <button class="pill" id="copyLink"><svg><use href="#link"/></svg>Copy Link</button>
-          <button class="pill" id="copyCode"><svg><use href="#copy"/></svg>Copy Sigil</button>
+          <button class="pill primary" id="copyLink"><svg><use href="#link"/></svg>Copy Link</button>
+          <a class="pill" id="openApp">Open in Miror <svg><use href="#out"/></svg></a>
         </div>
       </div>
       <p id="missing" hidden></p>
@@ -151,7 +149,8 @@
     <a class="push" href="/privacy/">Privacy Policy</a>
   </footer>
   <dialog id="sheet" aria-labelledby="loadTitle">
-    <div class="row"><h2 id="loadTitle">Load Sigil</h2><button class="circle push" aria-label="Close" id="dismiss"><svg><use href="#cross"/></svg></button></div>
+    <div class="row"><h2 id="loadTitle">Paste a share link</h2><button class="circle push" aria-label="Close" id="dismiss"><svg><use href="#cross"/></svg></button></div>
+    <p>Legacy Sigil codes still work.</p>
     <div id="sheetForm"></div>
   </dialog>
   <aside id="install" hidden aria-label="Install Miror">

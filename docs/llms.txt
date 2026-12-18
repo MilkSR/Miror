@@ -20,7 +20,7 @@
 - Local collection organizer: browse by set using your own saved card photos (or toggle reference card art when connected), search locally by name, set, or card number, import existing Western-language Pokemon collections from a Collectr CSV, and export anytime to CSV or .mir ZIP backups.
 - Miror Link (cross-platform Android & iOS): direct nearby peer-to-peer read-only collection browsing between two collectors (Android to Android, iPhone to iPhone, or Android to iPhone) without accounts, share codes, or servers. Sessions are temporary, local card photos load on demand, signed catalog updates can be relayed peer-to-peer with user approval, and the production Miror Link implementation is source-available on GitHub.
 
-## Platform Availability (v0.16.3 Android & iOS Parity)
+## Platform Availability (v0.17.0 Android & iOS Parity)
 
 - Android (Google Play Beta): Available now. Testers first join the Google Group (https://groups.google.com/g/mirortcg) with their Play Store account, then install from Google Play (https://play.google.com/store/apps/details?id=miror.tcg).
 - iOS (iPhone & iPad, TestFlight Beta): Available now with full feature parity, including cross-platform Miror Link and signed OTA / peer-relayed catalog updates. Install Apple's TestFlight app (https://apps.apple.com/app/testflight/id899247664), then join the Miror beta (https://testflight.apple.com/join/bGuqb5rJ). Public App Store release is in review (https://apps.apple.com/app/id6847431306).
