@@ -333,8 +333,19 @@ def price_data(card, usd, eur):
                 if tag.startswith("variant:pricekey:")}
     if isinstance(compact[0], list):
         supplied.update(key for _, _, key in compact[0][1:])
-    for key in supplied - {"f", "F"}:
-        aggregates.pop(key, None)
+    if detailed.get("USD") or compact[0] is not None:
+        # Avoid leaking phantom non-edition USD subtypes (e.g. Normal on Holo-only
+        # products) when detailed physical variants already enumerate the card.
+        for key in set(PRICE_KEYS["USD"]) - {"f", "F"}:
+            aggregates.pop(key, None)
+        root_usd = card.get("thirdParty", {}).get("tcgplayer") if isinstance(card.get("thirdParty"), dict) else None
+        detail_usd_ids = {d["thirdParty"].get("tcgplayer") for d, _ in details}
+        drop_from_prices = (set(PRICE_KEYS["USD"]) - {"f", "F"}) if root_usd in detail_usd_ids else (supplied - {"f", "F"})
+        for key in drop_from_prices:
+            prices.pop(key, None)
+    else:
+        for key in supplied - {"f", "F"}:
+            aggregates.pop(key, None)
     if detailed.get("EUR") or compact[1] is not None:
         for key in PRICE_KEYS["EUR"]:
             aggregates.pop(key, None)
@@ -493,7 +504,6 @@ def sync(args, repo):
         # date would make unchanged inputs look like a deferred refresh.
         identical = all(previous.get(k) == v for k, v in snapshot.items())
         verify_snapshot(previous, args.min_cards if identical or args.force else 0)
-    unchanged_usd = False
     for key in ("tcgcsvUpdated", "cardmarketCreatedAt"):
         current = source_time(sources[key])
         if not previous:
@@ -501,13 +511,8 @@ def sync(args, repo):
         published = source_time(previous["sources"].get(key))
         if current < published:
             raise ValueError(f"Regressed {key}: {sources[key]} predates {previous['sources'][key]}")
-        if key == "tcgcsvUpdated":
-            unchanged_usd = current == published
-    if unchanged_usd and not args.refetch_usd:
-        if identical:
-            print("All four inputs unchanged. No output written.")
-        else:
-            print("Deferring rebuild until TCGCSV advances. Use --refetch-usd to explicitly refetch.")
+    if previous is not None and identical and not args.refetch_usd:
+        print("All four inputs unchanged. No output written.")
         return
 
     eur = {row["idProduct"]: row for row in guide["priceGuides"]}

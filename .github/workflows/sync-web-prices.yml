@@ -3,6 +3,7 @@ name: Sync web prices
 on:
   schedule:
     - cron: '25 21 * * *'
+    - cron: '30 2 * * *'
   push:
     branches: [main]
     paths:
@@ -55,7 +56,7 @@ jobs:
           fi
           echo "expected=$expected" >> "$GITHUB_OUTPUT"
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
-          if [[ "$REFETCH_USD" == true ]]; then args+=(--refetch-usd); fi
+          if [[ "$REFETCH_USD" == true || "$GITHUB_EVENT_NAME" == push ]]; then args+=(--refetch-usd); fi
           python3 -B .github/scripts/sync_web_prices.py \
             --output "$folder/prices.json" "${args[@]}"
           if [[ -f "$folder/prices.json" ]]; then
