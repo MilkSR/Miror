@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - docs/s/catalog.json
+      - .github/scripts/sync_web_catalog.py
       - .github/scripts/sync_web_prices.py
       - .github/workflows/sync-web-prices.yml
   workflow_dispatch:

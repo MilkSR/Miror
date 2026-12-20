@@ -254,9 +254,13 @@ def daily_products(details):
     # A product shared across printings needs a matching USD key. A distinct
     # product (e.g. Master Ball Reverse) may legitimately use a Holofoil key.
     types = defaultdict(set)
+    eur_types = defaultdict(set)
     for detail, _ in details:
         product = detail["thirdParty"].get("tcgplayer")
         types[product].add(detail.get("type"))
+        eur_product = detail["thirdParty"].get("cardmarket")
+        if eur_product is not None and str(eur_product).strip():
+            eur_types[eur_product].add((detail.get("type") or "").lower())
 
     rows = defaultdict(list)
     compact = [None, None]
@@ -274,7 +278,9 @@ def daily_products(details):
             keys = {"normal": "nuf", "holo": "hlF", "reverse": "r"}.get(kind)
             if keys:
                 us = {k: v for k, v in us.items() if USD_KEYS[k] in keys}
-        selections = (detailed_usd(us, kind, tags), detailed_eur(pricing["cardmarket"] or {}, kind))
+        eur_product = detail["thirdParty"].get("cardmarket")
+        has_normal = "normal" in eur_types.get(eur_product, ())
+        selections = (detailed_usd(us, kind, tags), detailed_eur(pricing["cardmarket"] or {}, kind, has_normal))
         for i, selection in enumerate(selections):
             if not selection:
                 continue
@@ -497,7 +503,7 @@ def sync(args, repo):
         "schemaVersion": 1,
         "contentVersion": catalog["contentVersion"],
         "updated": {"USD": date.fromisoformat(updated[:10]).isoformat(),
-                    "EUR": date.fromisoformat(guide["createdAt"][:10]).isoformat()},
+                    "EUR": source_time(guide["createdAt"]).astimezone(timezone.utc).date().isoformat()},
         "sources": sources,
     }
     print("Sources:", sources, flush=True)

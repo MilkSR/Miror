@@ -425,11 +425,12 @@
     return quotes
   }
 
-  function cardmarketQuote(source, type) {
+  function cardmarketQuote(source, type, hasNormal = false) {
     if (!source || (source.unit && source.unit !== 'EUR')) return null
     if (type == null) return metric(source, eurMetrics)
+    const useHolo = type === 'reverse' || (type === 'holo' && hasNormal)
     return metric(source, eurMetrics.flatMap(key =>
-      type === 'holo' ? [key + '-holo',key] : [key,key + '-holo']))
+      useHolo ? [key + '-holo',key] : [key,key + '-holo']))
   }
 
   const tagPart = value => String(value).trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')
@@ -469,13 +470,21 @@
     if (aggregate.size && ![...aggregate.keys()].some(key => usdFields.has(key))) {
       addField('m',aggregate.get(ordered.find(key => aggregate.has(key))))
     }
-    const market = cardmarketQuote(eur) || cardmarketQuote(eur,'holo')
+    const market = cardmarketQuote(eur) || cardmarketQuote(eur,'reverse')
     if (market) addField(market.metric.endsWith('-holo') ? 'A' : 'a',market)
 
     const details = data.variants_detailed
     if (!Array.isArray(details)) return prices
     // A shared product ID needs a price key for the actual printing. A
     // distinct product (e.g. Master Ball) can use a different market key.
+    const eurTypes = new Map()
+    for (const detail of details) {
+      const cmId = detail?.pricing?.cardmarket?.idProduct
+      if (cmId == null || !String(cmId).trim()) continue
+      const key = tagPart(cmId)
+      if (!eurTypes.has(key)) eurTypes.set(key, new Set())
+      eurTypes.get(key).add(String(detail.type || '').toLowerCase())
+    }
     const printingKeys = new Set()
     const offers = []
     for (const detail of details) {
@@ -500,7 +509,8 @@
         offers.push({id, type, key, quote:{price, metric, tags:attributes, live:true, updated:updatedDate(tcg) || updated.USD}})
       }
       const cm = detail.pricing.cardmarket
-      const quote = cardmarketQuote(cm,type)
+      const cmId = cm?.idProduct != null ? tagPart(cm.idProduct) : ''
+      const quote = cardmarketQuote(cm, type, Boolean(cmId && eurTypes.get(cmId)?.has('normal')))
       if (quote) {
         const attributes = tags.slice()
         if (cm.idProduct != null) attributes.push('variant:product:' + tagPart(cm.idProduct))
