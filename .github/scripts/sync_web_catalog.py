@@ -318,9 +318,10 @@ def detailed_usd(source, kind, tags):
 def detailed_eur(source, kind, has_normal=False):
     # Cardmarket puts reverse holos in -holo, and only uses -holo for a
     # regular holo when a normal printing shares the same product ID.
+    # Exhaust the preferred printing's metric family before falling back.
     use_holo = kind == "reverse" or (kind == "holo" and has_normal)
     suffixes = ("-holo", "") if use_holo else ("", "-holo")
-    amount = first_metric(source, (k + s for k in EUR_METRICS for s in suffixes))
+    amount = first_metric(source, (k + s for s in suffixes for k in EUR_METRICS))
     if amount:
         return amount, source.get("idProduct"), None
     return None
@@ -334,7 +335,8 @@ def product_prices(details, prices):
     eur_types = defaultdict(set)
     for detail in details:
         cm = (detail.get("pricing") or {}).get("cardmarket") or {}
-        cm_pid = tag_part(cm.get("idProduct")) if cm.get("idProduct") is not None else ""
+        raw_cm = cm.get("idProduct") if cm.get("idProduct") is not None else (detail.get("thirdParty") or {}).get("cardmarket")
+        cm_pid = tag_part(raw_cm) if raw_cm is not None else ""
         if cm_pid:
             eur_types[cm_pid].add((detail.get("type") or "").lower())
     for detail in details:
@@ -344,7 +346,8 @@ def product_prices(details, prices):
         kind = (detail.get("type") or "").lower()
         tags = detail_tags(detail)
         cm = pricing.get("cardmarket") or {}
-        cm_pid = tag_part(cm.get("idProduct")) if cm.get("idProduct") is not None else ""
+        raw_cm = cm.get("idProduct") if cm.get("idProduct") is not None else (detail.get("thirdParty") or {}).get("cardmarket")
+        cm_pid = tag_part(raw_cm) if raw_cm is not None else ""
         selections = {
             "USD": detailed_usd(pricing.get("tcgplayer") or {}, kind, tags),
             "EUR": detailed_eur(cm, kind, "normal" in eur_types.get(cm_pid, ())),

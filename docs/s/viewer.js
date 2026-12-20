@@ -127,10 +127,11 @@
   // A market ID may cover both Holo and Reverse. A price key may cover
   // several foils. Match within the printing, foil, stamp and other attributes
   // first, using a product ID to distinguish otherwise identical variants.
-  function mergeProducts(saved, incoming) {
-    if (!saved.length || !incoming.length) return saved.length ? saved : incoming
+  function mergeProducts(saved, incoming, replaceUnmatched = false) {
+    if (!incoming.length) return replaceUnmatched ? [] : saved
+    if (!saved.length) return incoming
     const remaining = new Set(incoming)
-    const merged = saved.map(old => {
+    const merged = saved.flatMap(old => {
       const key = physicalKey(old)
       const matches = incoming.filter(item => physicalKey(item) === key)
       const product = old.tags.find(tag => tag.startsWith('variant:product:'))
@@ -141,8 +142,8 @@
       if (!next && key && matches.length === 1 && saved.filter(item => physicalKey(item) === key).length === 1) {
         next = matches[0]
       }
-      if (!next || !remaining.delete(next)) return old
-      return {...next, tags:[...new Set([...next.tags,...old.tags])]}
+      if (!next || !remaining.delete(next)) return replaceUnmatched ? [] : [old]
+      return [{...next, tags:[...new Set([...next.tags,...old.tags])]}]
     })
     return merged.concat([...remaining])
   }
@@ -180,7 +181,8 @@
         })
       }
       baseline.products[currency] = saved
-      merged.products[currency] = mergeProducts(saved, incoming)
+      const replace = Boolean(fresh.daily && coversMarket(fresh, currency))
+      merged.products[currency] = mergeProducts(saved, incoming, replace)
     }
     return merged
   }
@@ -297,7 +299,9 @@
     const printing = /rev/i.test(entry.printingType) ? 'reverse' :
       /^holo$/i.test(entry.printingType.trim()) ? 'holo' : 'normal'
     const typeTag = attributes.find(t => t.startsWith('variant:type:'))
-    const sources = prices.baseline ? [prices.fresh, prices.baseline] : [prices]
+    const sources = prices.baseline
+      ? (prices.daily && coversMarket(prices.fresh, currency) ? [prices.fresh] : [prices.fresh, prices.baseline])
+      : [prices]
     const products = marketProducts(prices, currency).filter(v => Number.isFinite(v.price) && v.price > 0)
     const same = products.filter(v => firstEdition(v) === first)
     const pick = variants => ordinaryQuote(variants, attributes, printing)
@@ -332,7 +336,7 @@
       // or a different card size is a last resort unless explicitly saved.
       const subset = pick(same.filter(contains))
       if (subset && extraFinish(subset, attributes) < staffOrOversized) return estimate(subset)
-      if (currency === 'USD' && typeTag && attributes.length === 1) {
+      if (currency === 'USD' && !same.length && typeTag && attributes.length === 1) {
         const type = typeTag.slice('variant:type:'.length)
         if (type !== printing) {
           const field = printingField(sources,products,first,type)
@@ -356,14 +360,13 @@
 
     // A partial refresh supplying only another printing does not invalidate
     // the shared catalog price for the requested printing.
-    if (!first && !matched && same.length && prices.baseline && !prices.baseline.products[currency].length &&
-        (!prices.daily || (currency === 'EUR' && Array.isArray(prices.fresh.p?.[1])))) {
+    if (!first && !matched && same.length && prices.baseline && !prices.baseline.products[currency].length && !prices.daily) {
       const shared = fieldQuote(prices.baseline,'p',currency) ||
-        (currency === 'EUR' && !prices.daily && aggregateEstimate([prices.baseline],currency,false,printing,[]))
+        (currency === 'EUR' && aggregateEstimate([prices.baseline],currency,false,printing,[]))
       if (shared) return asPrinting(shared)
     }
 
-    if (currency === 'USD') {
+    if (currency === 'USD' && !same.length) {
       const field = printingField(sources,products,first,printing)
       if (field) return asPrinting(field)
     }
@@ -429,8 +432,8 @@
     if (!source || (source.unit && source.unit !== 'EUR')) return null
     if (type == null) return metric(source, eurMetrics)
     const useHolo = type === 'reverse' || (type === 'holo' && hasNormal)
-    return metric(source, eurMetrics.flatMap(key =>
-      useHolo ? [key + '-holo',key] : [key,key + '-holo']))
+    const suffixes = useHolo ? ['-holo',''] : ['','-holo']
+    return metric(source, suffixes.flatMap(suffix => eurMetrics.map(key => key + suffix)))
   }
 
   const tagPart = value => String(value).trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')
@@ -479,9 +482,9 @@
     // distinct product (e.g. Master Ball) can use a different market key.
     const eurTypes = new Map()
     for (const detail of details) {
-      const cmId = detail?.pricing?.cardmarket?.idProduct
-      if (cmId == null || !String(cmId).trim()) continue
-      const key = tagPart(cmId)
+      const rawCmId = detail?.pricing?.cardmarket?.idProduct ?? detail?.thirdParty?.cardmarket
+      if (rawCmId == null || !String(rawCmId).trim()) continue
+      const key = tagPart(rawCmId)
       if (!eurTypes.has(key)) eurTypes.set(key, new Set())
       eurTypes.get(key).add(String(detail.type || '').toLowerCase())
     }
@@ -509,7 +512,8 @@
         offers.push({id, type, key, quote:{price, metric, tags:attributes, live:true, updated:updatedDate(tcg) || updated.USD}})
       }
       const cm = detail.pricing.cardmarket
-      const cmId = cm?.idProduct != null ? tagPart(cm.idProduct) : ''
+      const rawCmId = cm?.idProduct ?? detail?.thirdParty?.cardmarket
+      const cmId = rawCmId != null ? tagPart(rawCmId) : ''
       const quote = cardmarketQuote(cm, type, Boolean(cmId && eurTypes.get(cmId)?.has('normal')))
       if (quote) {
         const attributes = tags.slice()
