@@ -336,11 +336,14 @@ def price_data(card, usd, eur):
     if detailed.get("USD") or compact[0] is not None:
         # Avoid leaking phantom non-edition USD subtypes (e.g. Normal on Holo-only
         # products) when detailed physical variants already enumerate the card.
-        for key in set(PRICE_KEYS["USD"]) - {"f", "F"}:
+        # If detailed quotes only emitted 1st Edition (e.g. TCGdex printing-type
+        # typo on WOTC Unlimited), preserve today's live Unlimited u/l quotes too.
+        keep_usd = {"f", "F"} if (supplied - {"f", "F"}) else {"f", "F", "u", "l"}
+        for key in set(PRICE_KEYS["USD"]) - keep_usd:
             aggregates.pop(key, None)
         root_usd = card.get("thirdParty", {}).get("tcgplayer") if isinstance(card.get("thirdParty"), dict) else None
         detail_usd_ids = {d["thirdParty"].get("tcgplayer") for d, _ in details}
-        drop_from_prices = (set(PRICE_KEYS["USD"]) - {"f", "F"}) if root_usd in detail_usd_ids else (supplied - {"f", "F"})
+        drop_from_prices = (set(PRICE_KEYS["USD"]) - keep_usd) if root_usd in detail_usd_ids else (supplied - keep_usd)
         for key in drop_from_prices:
             prices.pop(key, None)
     else:
