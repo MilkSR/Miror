@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <meta name="apple-itunes-app" content="app-id=6847431306">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Miror: Trading Card Scanner</title>
@@ -56,14 +57,14 @@
     "image": "https://miror.dog/icon-512.png",
     "installUrl": [
       "https://play.google.com/store/apps/details?id=miror.tcg",
-      "https://testflight.apple.com/join/bGuqb5rJ"
+      "https://apps.apple.com/app/id6847431306"
     ],
     "downloadUrl": "https://play.google.com/store/apps/details?id=miror.tcg",
     "sameAs": [
       "https://github.com/MilkSR/Miror",
       "https://discord.com/invite/qJRqXfSZ3n",
       "https://play.google.com/store/apps/details?id=miror.tcg",
-      "https://testflight.apple.com/join/bGuqb5rJ"
+      "https://apps.apple.com/app/id6847431306"
     ],
     "applicationCategory": "UtilitiesApplication",
     "operatingSystem": "Android, iOS (iPhone and iPad)",
@@ -562,6 +563,10 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
     }
+    #installBox { display: grid; grid-template-columns: minmax(0, 1fr); }
+    #installBox [role="tabpanel"] { grid-area: 2 / 1; }
+    #installBox .hidden[role="tabpanel"] { display: block; visibility: hidden; }
+    #panelIos .install-steps { grid-template-columns: minmax(0, 1fr); }
     .btn-step-primary {
       display: inline-flex;
       align-items: center;
@@ -1028,25 +1033,16 @@
             <div id="panelIos" role="tabpanel" aria-labelledby="tabIos" class="hidden">
               <div class="install-steps">
                 <a
-                  href="https://apps.apple.com/app/testflight/id899247664"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="btn-step-secondary"
-                >
-                  1. Get TestFlight
-                </a>
-                <!-- Swap TestFlight CTA to direct App Store link once approved: https://apps.apple.com/app/id6847431306 -->
-                <a
-                  href="https://testflight.apple.com/join/bGuqb5rJ"
+                  href="https://apps.apple.com/app/id6847431306"
                   target="_blank"
                   rel="noopener noreferrer"
                   class="btn-step-primary"
                 >
-                  2. Join Miror Beta
+                  Download on the App Store
                 </a>
               </div>
               <p class="install-note">
-                Install Apple's TestFlight app, then open the invite link to install the beta.
+                Free on the App Store for iPhone and iPad.
               </p>
             </div>
           </div>
@@ -1267,7 +1263,7 @@
         if (panelAndroid) panelAndroid.classList.toggle('hidden', isIos);
         if (panelIos) panelIos.classList.toggle('hidden', !isIos);
         if (platformMeta) {
-          platformMeta.textContent = isIos ? 'iPhone & iPad \u00b7 TestFlight Beta' : 'Google Play Beta';
+          platformMeta.textContent = isIos ? 'iPhone & iPad \u00b7 App Store' : 'Google Play Beta';
         }
         platformTabs.forEach((tab) => {
           const active = tab.dataset.platform === currentPlatform;
@@ -1789,7 +1785,7 @@
       }
     })();
   </script>
-  <script defer src="/s/sigil-codec.js?v=13"></script>
+  <script defer src="/s/sigil-codec.js?v=14"></script>
   <script>
     const binderForm = document.getElementById('binderForm');
     const binderInput = document.getElementById('binderInput');
@@ -1800,6 +1796,16 @@
     }
     binderInput.addEventListener('input', () => {
       if (binderError.textContent) showBinderError('');
+    });
+    // A single-line input silently drops pasted line breaks, gluing
+    // "link\nEnjoy!" into one word. Keep each line a separate word instead.
+    binderInput.addEventListener('paste', event => {
+      const text = event.clipboardData?.getData('text/plain');
+      if (!text || !/[\r\n]/.test(text)) return;
+      event.preventDefault();
+      binderInput.setRangeText(text.replace(/\r\n?|\n/g, ' '),
+        binderInput.selectionStart, binderInput.selectionEnd, 'end');
+      binderInput.dispatchEvent(new Event('input', {bubbles: true}));
     });
     binderForm.addEventListener('submit', async event => {
       event.preventDefault();
@@ -1817,7 +1823,7 @@
       } catch (error) {
         if (binderInput.value === value) {
           const reason = error?.message || '';
-          showBinderError(/^(Incomplete|Corrupted) /.test(reason) ? reason :
+          showBinderError(/^(Incomplete|Corrupted|This browser) /.test(reason) ? reason :
             'Check the link or code and paste it again.');
         }
       } finally {

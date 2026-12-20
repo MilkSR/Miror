@@ -373,10 +373,11 @@
   function compactCode(text) {
     if (text.startsWith('1')) {
       // Keep invalid URL-code characters for strict rejection. Strip only
-      // surrounding chat punctuation, and join encoded line breaks.
+      // surrounding chat punctuation (… is iOS smart punctuation for "..."),
+      // and join encoded line breaks.
       const compact = text.replace(whitespaceRuns, '');
       let end = compact.length;
-      while (end && /[.,!?;)\]}>\u00bb"'\u201d\u2019\x60]/u.test(compact[end - 1])) end--;
+      while (end && /[.,!?;)\]}>\u00bb"'\u201d\u2019\x60\u2026]/u.test(compact[end - 1])) end--;
       return compact.slice(0, end);
     }
     const prefix = prefixes.find(p => text.startsWith(p));
@@ -735,8 +736,21 @@
     return new Uint8Array(await new Response(source).arrayBuffer());
   }
 
+  // Safari < 16.4 and Firefox < 113 lack 'deflate-raw'. Say so instead of
+  // reporting a valid link as damaged.
+  const UNSUPPORTED_BROWSER = 'This browser cannot open compressed share links. Update it or open the link in the Miror app.';
+  function canInflate(raw) {
+    try {
+      new DecompressionStream(raw ? 'deflate-raw' : 'deflate');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function decompress(bytes, raw = false) {
     check(bytes.length <= MAX_ENVELOPE_BYTES, TOO_LARGE);
+    if (!isNode && !canInflate(raw)) throw new Error(UNSUPPORTED_BROWSER);
     // Both native platforms require one complete zlib stream. Node can
     // silently leave a second stream or junk unread, so inspect consumption.
     let result;

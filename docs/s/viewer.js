@@ -710,7 +710,6 @@
       mergeCardPrices(card)
     }
     view.catalog = db
-    recoverMissingPrices(view)
     refreshMetadata()
     scheduleCompaction(view)
   }
@@ -833,7 +832,6 @@
     evidenceVersion++
     if (!currentView) return
     if (priceSnapshot) for (const card of currentView.identities.values()) mergeCardPrices(card)
-    recoverMissingPrices(currentView)
     if (priceSnapshot || rows.some(row => row.price == null)) patchPrices()
     if (priceSnapshot) scheduleCompaction(currentView)
   }
@@ -938,16 +936,28 @@
     else running--
   }
 
+  // One 429 or 5xx pauses every TCGdex request from this page, not just the
+  // current card. Bundled prices and catalog art keep the binder usable.
+  let tcgdexPausedUntil = 0
+  const tcgdexPaused = () => Date.now() < tcgdexPausedUntil
+  function noteTcgdexStatus(response) {
+    if (response.status !== 429 && response.status < 500) return
+    const retry = Number(response.headers.get('Retry-After'))
+    tcgdexPausedUntil = Date.now() + 1000 * Math.min(Math.max(Number.isFinite(retry) ? retry : 0, 60), 900)
+  }
+
   const priceRequests = new Map()
   async function fetchPrices(id) {
     await acquireSlot(priceQueue)
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 12000)
     try {
+      if (tcgdexPaused()) return null
       const remote = priceRemoteId(id, db.setIdMap)
       if (!remote || remote === '.' || remote === '..' || remote.length > 512) return null
       const url = 'https://api.tcgdex.net/v2/en/cards/' + encodeURIComponent(remote)
       const response = await fetch(url, {signal:controller.signal, credentials:'omit', cache:'no-store'})
+      noteTcgdexStatus(response)
       if (!response.ok) return null
       const data = await response.json()
       if (data.id != null && String(data.id).toLowerCase() !== remote.toLowerCase()) return null
@@ -968,15 +978,19 @@
     signal?.addEventListener('abort', abort, {once:true})
     const timeout = setTimeout(abort, 20000)
     try {
-      if (signal?.aborted) return null
+      if (signal?.aborted || tcgdexPaused()) return null
       const preferred = priceRemoteId(cardId, db.setIdMap)
       const candidates = new Set([preferred, ...candidateRemoteCardIds(cardId, db.setIdMap)])
+      let searched = 0
       for (const remote of candidates) {
         if (!remote || remote === '.' || remote === '..' || remote.length > 512) continue
+        if (tcgdexPaused()) return null
         const url = 'https://api.tcgdex.net/v2/' + lang + '/cards/' + encodeURIComponent(remote)
         const response = await fetch(url, {signal:controller.signal, credentials:'omit'})
+        noteTcgdexStatus(response)
+        searched++
         if (response.status === 404) continue
-        if (!response.ok) break
+        if (!response.ok) return null
         const data = await response.json()
         if (data.id != null && String(data.id).toLowerCase() !== remote.toLowerCase()) continue
         const art = imageBase(data.image)
@@ -985,6 +999,8 @@
         if (!art && !data.name) continue
         return {art, data}
       }
+      // Every candidate answered 404 (or returned no usable record).
+      if (searched) return MISS
     } catch {
       // Offline, unavailable or rate-limited. Keep the bundled art or the ID tile.
     } finally {
@@ -995,14 +1011,26 @@
     return null
   }
 
+  // Definitive misses (e.g. no localized print) are remembered for this page,
+  // so scrolling back never repeats their lookup. Network errors are not
+  // misses and stay retryable.
+  const MISS = Symbol('miss')
+  const misses = new Set()
   function cachedLookup(id, lang, view) {
     if (id.length > 512 || view?.signal.aborted) return null
     const key = lang + ':' + id
     if (live.has(key)) return live.get(key)
+    if (misses.has(key)) return null
     // Never attach a new binder to a request owned by a closed binder.
     if (view?.requests.has(key)) return view.requests.get(key)
-    const request = lookup(id, lang, view?.signal).then(result => {
+    const request = lookup(id, lang, view?.signal).then(found => {
       view?.requests.delete(key)
+      if (found === MISS) {
+        misses.add(key)
+        if (misses.size > 8192) misses.delete(misses.values().next().value)
+        return null
+      }
+      const result = found
       if (result && !view?.signal.aborted) {
         live.set(key, result)
         if (live.size > 1024) live.delete(live.keys().next().value)
@@ -1013,71 +1041,7 @@
     return request
   }
 
-  function applyLiveMetadata(card, {art, data}) {
-    const text = value => typeof value === 'string' ? value.trim().slice(0,256) : ''
-    const name = text(data.name)
-    // The English metadata lookup already returned this card's price data.
-    card.livePrices = livePrices(data)
-    mergeCardPrices(card)
-    if (art) {
-      card.small = art + '/low.webp'
-      card.large = art + '/high.webp'
-    }
-    if (name) {
-      card.name = name
-      card.number = text(data.localId) || card.number
-      // Group live and bundled variants under the same local set. A mapped
-      // TCGdex ID (e.g. sv08.5) is a lookup key, not the binder's set ID.
-      const localId = card.cardId.split('-', 1)[0]
-      const remoteId = text(data.set?.id)
-      const setName = text(data.set?.name)
-      const mapped = own(db.setIdMap, localId)
-      const useLocal = own(db.sets, localId) ||
-        (remoteId && mapped?.toLowerCase() === remoteId.toLowerCase())
-      card.setId = useLocal ? localId : remoteId || setName
-      const set = own(db.sets, card.setId)
-      card.setName = set?.[0] || setName || card.setName
-      card.date = set?.[1] || text(data.set?.releaseDate)
-      card.printed = set?.[2] ?? null
-      card.type = db.supertypes?.indexOf(data.category) ?? -1
-      card.resolved = true
-      indexIdentity(card)
-    }
-  }
-
-  // One iterator per active binder, independent of grid paging and visibility.
-  // Every physical variant references the same card object.
-  async function resolveUnknowns(view) {
-    const unknown = [...view.identities.values()].filter(card => card.missing)
-    if (!unknown.length) return
-    const queue = unknown.values()
-    let timer
-    function flush() {
-      timer = null
-      if (!view.signal.aborted) {
-        recoverMissingPrices(view)
-        refreshMetadata()
-        scheduleCompaction(view,100)
-      }
-    }
-    async function worker() {
-      for (const card of queue) {
-        if (view.signal.aborted) return
-        const result = await cachedLookup(card.cardId, 'en', view)
-        if (!view.signal.aborted && card.missing && result) {
-          applyLiveMetadata(card, result)
-          timer ??= setTimeout(flush, 200)
-        }
-      }
-    }
-    await Promise.all(Array.from({length:Math.min(4,unknown.length)}, worker))
-    if (timer != null) {
-      clearTimeout(timer)
-      flush()
-    }
-  }
-
-  // Only images and localized art are lazy. Metadata is resolved above.
+  // Only images and localized art are lazy. Card metadata comes from the catalog.
   const pending = new WeakMap()
   const images = typeof IntersectionObserver !== 'undefined' && new IntersectionObserver(records => {
     for (const record of records) {
@@ -1214,7 +1178,7 @@
     USD:new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}),
     EUR:new Intl.NumberFormat('en-US',{style:'currency',currency:'EUR'})
   }
-  const pendingPrice = row => row.price == null && (snapshotPending || row.card.recovering)
+  const pendingPrice = row => row.price == null && snapshotPending
   const formatPrice = (row, quantity = 1) => row.price != null ? money[currency].format(row.price * quantity) :
     pendingPrice(row) ? 'Loading…' : 'Unpriced'
   const source = () => currency === 'USD' ? 'TCGplayer' : 'Cardmarket'
@@ -1341,7 +1305,6 @@
       if (matches.length === 1) selected = matches[0]
       else hideInspector()
     }
-    recoverMissingPrices(view)
     refreshMetadata()
     scheduleCompaction(view)
   }
@@ -1571,23 +1534,18 @@
       publishShare()
       drawTabs()
       $('sortBy').value = 'set'
-      recoverMissingPrices(view)
       resetFilters()
       window.scrollTo(0,0)
       scheduleCompaction(view)
-      // Never block the first render on a remote catalog upgrade. Give it
-      // first chance to supply missing cards before individual lookups.
-      if (checkNow) {
-        checkAfterRender(view,0,true).then(() => {
-          if (!view.signal.aborted) resolveUnknowns(view)
-        })
-      } else requestAnimationFrame(() => scheduleCheck(view,0))
+      // Never block the first render on a remote catalog upgrade.
+      if (checkNow) checkAfterRender(view,0,true)
+      else requestAnimationFrame(() => scheduleCheck(view,0))
     } catch (error) {
       if (token !== operation) return
       if (active && !$('sheet').open) showLoader()
       const reason = (error.message || 'Invalid code').replace(/[.!]+$/, '')
       $('loadError').textContent = reason.slice(0,200) +
-        (error instanceof RangeError || /^(Incomplete|Corrupted) /.test(reason) ? '.' :
+        (error instanceof RangeError || /^(Incomplete|Corrupted|This browser) /.test(reason) ? '.' :
           '. Check that you pasted the entire link or code.')
       $('code').focus()
     } finally {
@@ -1751,53 +1709,9 @@
     if (movedFocus) ensureTile(movedFocus)?.focus({preventScroll:true})
   }
 
-  // Check the selected market independently. Even an untagged card may
-  // have a price only on TCGdex. Keep the request budget per binder.
-  const MAX_PRICE_RECOVERIES = 48
-  const PRICE_WORKERS = 3
-  function recoverMissingPrices(view) {
-    if (!view || snapshotPending || !sources.prices) return
-    // A late upgrade can fill gaps while recovery is running. Rebuild only
-    // the waiting list and keep one worker limit and request budget per view.
-    const jobs = view.recovery ??= {queue:[], active:0, started:0}
-    for (const card of jobs.queue) card.recovering = false
-    jobs.queue.length = 0
-    for (const row of rows) {
-      if (jobs.started + jobs.queue.length >= MAX_PRICE_RECOVERIES) break
-      const {card} = row
-      if (card.missing || card.inspected || card.recovering) continue
-      if (dailyMarket(card,currency) || coversMarket(card.prices,currency)) {
-        // An explicit product can still benefit from a lookup when both
-        // markets only have estimates for a different variant.
-        if (!row.tags.some(t => t.startsWith('variant:product:'))) continue
-        const selected = marketQuote(row,currency)
-        if (!selected?.estimate) continue
-        const other = marketQuote(row,currency === 'USD' ? 'EUR' : 'USD')
-        if (other && !other.estimate) continue
-      }
-      card.recovering = true
-      jobs.queue.push(card)
-    }
-    async function worker() {
-      jobs.active++
-      try {
-        while (jobs.queue.length && !view.signal.aborted) {
-          const card = jobs.queue.shift()
-          if (!card.recovering) continue
-          jobs.started++
-          await requestCardPrices(card,view)
-        }
-      } finally {
-        jobs.active--
-      }
-    }
-    for (let i = jobs.active; i < PRICE_WORKERS && jobs.queue.length; i++) worker()
-  }
-
   function inspectPrices(row, view) {
     const {card} = row
     if (card.missing || (card.inspected && priceRequests.has(card.cardId))) return
-    if (row.price != null && (card.inspected || card.dailyPrices || card.previousPrices)) return
     requestCardPrices(card,view)
   }
 
@@ -1814,12 +1728,7 @@
     }
     const result = await priceRequests.get(id)
     if (view.signal.aborted || view !== currentView) return
-    const recovering = card.recovering
-    card.recovering = false
-    if (!result) {
-      if (recovering) patchPrices(card)
-      return
-    }
+    if (!result) return
     if (result.art && (!card.small || !card.large)) {
       card.small ||= result.art + '/low.webp'
       card.large ||= result.art + '/high.webp'
@@ -2228,6 +2137,16 @@
     event.preventDefault()
     openCode($('code').value)
   }
+  // A single-line input silently drops pasted line breaks, gluing
+  // "link\nEnjoy!" into one word. Keep each line a separate word instead.
+  $('code').addEventListener('paste', event => {
+    const text = event.clipboardData?.getData('text/plain')
+    if (!text || !/[\r\n]/.test(text)) return
+    event.preventDefault()
+    const input = $('code')
+    input.setRangeText(text.replace(/\r\n?|\n/g, ' '), input.selectionStart, input.selectionEnd, 'end')
+    input.dispatchEvent(new Event('input', {bubbles:true}))
+  })
   $('add').onclick = showLoader
   $('dismiss').onclick = () => $('sheet').close()
   $('sample').onclick = () => openCode(SAMPLE)
@@ -2248,7 +2167,6 @@
   for (const option of ['USD','EUR']) {
     $(option.toLowerCase()).onclick = () => {
       currency = option
-      recoverMissingPrices(currentView)
       $('usd').setAttribute('aria-pressed',String(currency === 'USD'))
       $('eur').setAttribute('aria-pressed',String(currency === 'EUR'))
       refresh()

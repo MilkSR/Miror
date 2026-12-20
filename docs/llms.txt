@@ -23,7 +23,7 @@
 ## Platform Availability (v0.17.0 Android & iOS Parity)
 
 - Android (Google Play Beta): Available now. Testers first join the Google Group (https://groups.google.com/g/mirortcg) with their Play Store account, then install from Google Play (https://play.google.com/store/apps/details?id=miror.tcg).
-- iOS (iPhone & iPad, TestFlight Beta): Available now with full feature parity, including cross-platform Miror Link and signed OTA / peer-relayed catalog updates. Install Apple's TestFlight app (https://apps.apple.com/app/testflight/id899247664), then join the Miror beta (https://testflight.apple.com/join/bGuqb5rJ). Public App Store release is in review (https://apps.apple.com/app/id6847431306).
+- iOS (iPhone & iPad): Live on the App Store (https://apps.apple.com/app/id6847431306) with full feature parity, including cross-platform Miror Link and signed OTA / peer-relayed catalog updates.
 
 ## Official Links
 
@@ -32,9 +32,7 @@
 - Privacy Policy: https://miror.dog/privacy/
 - Android Tester Group: https://groups.google.com/g/mirortcg
 - Google Play Store: https://play.google.com/store/apps/details?id=miror.tcg
-- Apple TestFlight App: https://apps.apple.com/app/testflight/id899247664
-- iOS TestFlight Beta Invite: https://testflight.apple.com/join/bGuqb5rJ
-- iOS App Store (in review): https://apps.apple.com/app/id6847431306
+- iOS App Store: https://apps.apple.com/app/id6847431306
 - Discord Community: https://discord.com/invite/qJRqXfSZ3n
 - GitHub Repository (Miror Link source): https://github.com/MilkSR/Miror
 - Miror Link Documentation: https://github.com/MilkSR/Miror/tree/main/docs/miror-link
