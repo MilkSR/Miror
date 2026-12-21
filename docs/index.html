@@ -1785,7 +1785,7 @@
       }
     })();
   </script>
-  <script defer src="/s/sigil-codec.js?v=14"></script>
+  <script defer src="/s/sigil-codec.js?v=22"></script>
   <script>
     const binderForm = document.getElementById('binderForm');
     const binderInput = document.getElementById('binderInput');
@@ -1803,7 +1803,10 @@
       const text = event.clipboardData?.getData('text/plain');
       if (!text || !/[\r\n]/.test(text)) return;
       event.preventDefault();
-      binderInput.setRangeText(text.replace(/\r\n?|\n/g, ' '),
+      const normalized = text
+        .replace(/([?#=]|\/s\/)[ \t]*(?:\r\n?|\n)[ \t]*(?=1|(?:Miror|M|MIROR-SIGIL|MIROR-COMPAT-1)(?::|%3[aA]))/gi, '$1')
+        .replace(/\r\n?|\n/g, ' ');
+      binderInput.setRangeText(normalized,
         binderInput.selectionStart, binderInput.selectionEnd, 'end');
       binderInput.dispatchEvent(new Event('input', {bubbles: true}));
     });
@@ -1818,8 +1821,9 @@
       const button = binderForm.querySelector('button');
       button.disabled = true;
       try {
-        const {shareCode} = await MirorSigil.decodeShare(value);
-        if (binderInput.value === value) location.assign('/s/#' + shareCode);
+        const {shareLink} = await MirorSigil.decodeShare(value);
+        const target = new URL(shareLink);
+        if (binderInput.value === value) location.assign(target.pathname + target.search + target.hash);
       } catch (error) {
         if (binderInput.value === value) {
           const reason = error?.message || '';

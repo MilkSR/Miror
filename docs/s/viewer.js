@@ -575,9 +575,12 @@
       if (key) {
         const {price,metric,product} = quotes.get(key)
         const attributes = [...tags,'variant:pricekey:' + tagPart(key)]
-        const id = tagPart(product ?? '')
-        if (id) attributes.push('variant:product:' + id)
-        printingKeys.add(id + ':' + type)
+        const rawTcgId = product ?? tcg?.productId ?? tcg?.idProduct ?? detail?.thirdParty?.tcgplayer
+        const id = rawTcgId != null ? tagPart(rawTcgId) : ''
+        if (id) {
+          attributes.push('variant:product:' + id)
+          printingKeys.add(id + ':' + type)
+        }
         offers.push({id, type, key, quote:{price, metric, tags:attributes, live:true, updated:updatedDate(tcg) || updated.USD}})
       }
       const cm = detail.pricing.cardmarket
@@ -591,13 +594,13 @@
       )
       if (quote) {
         const attributes = tags.slice()
-        if (cm.idProduct != null) attributes.push('variant:product:' + tagPart(cm.idProduct))
+        if (cmId) attributes.push('variant:product:' + cmId)
         products.EUR.push({...quote, tags:attributes, live:true, updated:updatedDate(cm) || updated.EUR})
       }
     }
     for (const {id, type, key, quote} of offers) {
       const printing = aggregateTypes[usdFields.get(key)]?.[1]
-      if (printing && type !== printing && printingKeys.has(id + ':' + printing)) continue
+      if (id && printing && type !== printing && printingKeys.has(id + ':' + printing)) continue
       products.USD.push(quote)
     }
     return prices
@@ -1161,7 +1164,7 @@
 
   function scrydexFallbackUrl(card, high) {
     const primary = card.small || card.large || ''
-    if (!isTcgDexAsset(primary) && card.setId !== 'mep') return ''
+    if (primary && !isTcgDexAsset(primary)) return ''
     const dash = card.cardId.indexOf('-')
     const rawNum = String(card.number || (dash >= 0 ? card.cardId.slice(dash + 1) : '')).trim()
     const num = rawNum.replace(/^0+(?=\d)/, '')
@@ -1169,6 +1172,7 @@
     let ptcgId = ''
     if (card.setId === '30th') ptcgId = 'me55-' + num
     else if (card.setId === '30thc') ptcgId = own(classic30th, num) ? 'me55c-' + classic30th[num] : ''
+    else if (card.setId === 'basep' && num === '54') ptcgId = 'miscp-1'
     else ptcgId = card.setId.replace(/\./g, 'pt') + '-' + num
     return ptcgId ? 'https://images.scrydex.com/pokemon/' + encodeURIComponent(ptcgId) + (high ? '/large' : '/small') : ''
   }
@@ -2232,7 +2236,10 @@
     if (!text || !/[\r\n]/.test(text)) return
     event.preventDefault()
     const input = $('code')
-    input.setRangeText(text.replace(/\r\n?|\n/g, ' '), input.selectionStart, input.selectionEnd, 'end')
+    const normalized = text
+      .replace(/([?#=]|\/s\/)[ \t]*(?:\r\n?|\n)[ \t]*(?=1|(?:Miror|M|MIROR-SIGIL|MIROR-COMPAT-1)(?::|%3[aA]))/gi, '$1')
+      .replace(/\r\n?|\n/g, ' ')
+    input.setRangeText(normalized, input.selectionStart, input.selectionEnd, 'end')
     input.dispatchEvent(new Event('input', {bubbles:true}))
   })
   $('add').onclick = showLoader

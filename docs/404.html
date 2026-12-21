@@ -9,9 +9,16 @@
   <script>
     // GitHub Pages sends path-style share links (/s/1... and legacy Sigils) here.
     const match = location.pathname.match(/^\/s\/([^/]+)\/?$/)
-    if (match && /^(?:1[0-9A-Za-z]{6,}|(?:Miror|M|MIROR-SIGIL|MIROR-COMPAT-1)(?::|%3[aA]).*)$/.test(match[1])) {
-      document.documentElement.style.visibility = 'hidden'
-      location.replace('/s/#' + match[1] + location.search + location.hash)
+    if (match) {
+      let raw = match[1]
+      try { raw = decodeURIComponent(raw) } catch {}
+      raw = raw.replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').trim()
+      if (/^(?:1[0-9A-Za-z]{6,}|(?:Miror|M|MIROR-SIGIL|MIROR-COMPAT-1):.+)$/.test(raw)) {
+        document.documentElement.style.visibility = 'hidden'
+        const encoded = encodeURIComponent(raw)
+        const prefix = 23 + encoded.length <= 7500 ? '/s/?c=' : '/s/#'
+        location.replace(prefix + encoded)
+      }
     }
   </script>
   <style>
