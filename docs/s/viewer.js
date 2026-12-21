@@ -1520,6 +1520,7 @@
     $('sections').replaceChildren()
     $('tabs').replaceChildren()
     $('openApp').removeAttribute('href')
+    dots()
     window.scrollTo(0,0)
   }
 
@@ -1621,6 +1622,7 @@
       $('welcome').hidden = true
       $('collection').hidden = $('add').hidden = false
       $('title').textContent = 'Binder ' + active.id
+      dots()
       updateStats()
       setShare(binder,incoming,key)
       publishShare()
@@ -2237,7 +2239,7 @@
     event.preventDefault()
     const input = $('code')
     const normalized = text
-      .replace(/([?#=]|\/s\/)[ \t]*(?:\r\n?|\n)[ \t]*(?=1|(?:Miror|M|MIROR-SIGIL|MIROR-COMPAT-1)(?::|%3[aA]))/gi, '$1')
+      .replace(/([?#=]|\/s\/)[ \t]*(?:\r\n?|\n)[ \t]*(?=(?:%(?:e2%80%8[b-f]|c2%ad|ef%bb%bf))*(?:1|%31|(?:Miror|M|MIROR-SIGIL|MIROR-COMPAT-1)(?::|%3[aA])))/gi, '$1')
       .replace(/\r\n?|\n/g, ' ')
     input.setRangeText(normalized, input.selectionStart, input.selectionEnd, 'end')
     input.dispatchEvent(new Event('input', {bubbles:true}))
@@ -2268,6 +2270,275 @@
     }
   }
 
+  const CARPET_PALETTE = [
+    '#35e7ff', '#35e7ff', '#35e7ff',
+    '#d7beff', '#d7beff', '#d7beff',
+    '#9cffe0', '#9cffe0',
+    '#b8f8ff', '#b8f8ff',
+    '#7ef2a6'
+  ]
+
+  const randomSeed = () => Math.floor(Math.random() * 2147483645) + 1
+  let welcomeSeed = randomSeed()
+
+  function carpetSeed(code) {
+    if (!code) return welcomeSeed
+    let hash = 2166136261
+    for (let i = 0; i < code.length; i++) {
+      hash = Math.imul(hash ^ code.charCodeAt(i), 16777619)
+    }
+    return ((hash >>> 0) % 2147483645) + 1
+  }
+
+  function traceTriangle(ctx, r, ox = 0, oy = 0) {
+    ctx.beginPath()
+    for (let i = 0; i < 3; i++) {
+      const angle = -Math.PI / 2 + i * (Math.PI * 2 / 3)
+      const x = ox + Math.cos(angle) * r
+      const y = oy + Math.sin(angle) * r
+      if (i === 0) ctx.moveTo(x, y)
+      else ctx.lineTo(x, y)
+    }
+    ctx.closePath()
+  }
+
+  function traceWave(ctx, w, amp, crests, oy = 0) {
+    const seg = w / crests
+    ctx.moveTo(-w / 2, oy)
+    for (let i = 0; i < crests; i++) {
+      const x0 = -w / 2 + i * seg
+      const dir = i % 2 === 0 ? -1 : 1
+      ctx.quadraticCurveTo(x0 + seg / 2, oy + dir * amp * 1.45, x0 + seg, oy)
+    }
+  }
+
+  function drawCarpetShape(ctx, roll, rand, alpha, color, accent, hero) {
+    if (roll < .10) {
+      // Spiral
+      ctx.lineWidth = hero ? 4.2 : 3.1
+      ctx.beginPath()
+      const maxAngle = Math.PI * 4.4
+      for (let i = 0; i <= 48; i++) {
+        const t = i / 48
+        const angle = t * maxAngle
+        const r = t * 15.5
+        const x = Math.cos(angle) * r
+        const y = Math.sin(angle) * r
+        if (i === 0) ctx.moveTo(x, y)
+        else ctx.lineTo(x, y)
+      }
+      ctx.stroke()
+    } else if (roll < .19) {
+      // Rounded squiggle (3 crests)
+      ctx.lineWidth = hero ? 4.4 : 3.2
+      ctx.beginPath()
+      traceWave(ctx, 35, 6.8, 3)
+      ctx.stroke()
+    } else if (roll < .26) {
+      // Double parallel squiggle
+      ctx.lineWidth = hero ? 3.2 : 2.4
+      ctx.beginPath()
+      traceWave(ctx, 28, 3.6, 3, -5)
+      traceWave(ctx, 28, 3.6, 3, 5)
+      ctx.stroke()
+    } else if (roll < .34) {
+      // Jagged zig-zag (5 segments)
+      ctx.lineWidth = hero ? 4.0 : 2.9
+      ctx.beginPath()
+      const w = 33
+      const seg = w / 5
+      const amp = 6.2
+      ctx.moveTo(-w / 2, amp * 0.5)
+      for (let i = 1; i <= 5; i++) {
+        ctx.lineTo(-w / 2 + i * seg, i % 2 === 0 ? amp : -amp)
+      }
+      ctx.stroke()
+    } else if (roll < .41) {
+      // Retro stepped lightning bolt
+      ctx.lineWidth = hero ? 4.0 : 3.0
+      ctx.beginPath()
+      ctx.moveTo(-12, -10)
+      ctx.lineTo(3, -10)
+      ctx.lineTo(-3, -1)
+      ctx.lineTo(12, -1)
+      ctx.lineTo(-1, 10)
+      ctx.stroke()
+    } else if (roll < .51) {
+      // Offset-layered, solid, or hollow triangle
+      const r = 12
+      const variant = rand()
+      if (variant < .55) {
+        traceTriangle(ctx, r)
+        ctx.globalAlpha = alpha * 0.34
+        ctx.fill()
+        ctx.globalAlpha = alpha
+        ctx.strokeStyle = accent
+        ctx.lineWidth = hero ? 3.0 : 2.5
+        traceTriangle(ctx, r, 4.2, 3.2)
+        ctx.stroke()
+      } else if (variant < .8) {
+        traceTriangle(ctx, r)
+        ctx.globalAlpha = alpha * 0.5
+        ctx.fill()
+      } else {
+        traceTriangle(ctx, r)
+        ctx.lineWidth = hero ? 3.6 : 2.7
+        ctx.stroke()
+      }
+    } else if (roll < .59) {
+      // Offset-layered diamond / rotated square
+      const s = 13
+      const h = s / 2
+      ctx.rotate(Math.PI / 4)
+      ctx.globalAlpha = alpha * 0.34
+      ctx.fillRect(-h, -h, s, s)
+      ctx.globalAlpha = alpha
+      ctx.strokeStyle = accent
+      ctx.lineWidth = hero ? 2.9 : 2.4
+      ctx.strokeRect(-h + 4, -h + 3.5, s, s)
+    } else if (roll < .67) {
+      // Offset-layered ring / dotted ring
+      if (rand() < .5) {
+        ctx.beginPath()
+        ctx.arc(0, 0, 8.8, 0, Math.PI * 2)
+        ctx.globalAlpha = alpha * 0.30
+        ctx.fill()
+        ctx.globalAlpha = alpha
+        ctx.strokeStyle = accent
+        ctx.lineWidth = 2.6
+        ctx.beginPath()
+        ctx.arc(3.8, -2.8, 8.8, 0, Math.PI * 2)
+        ctx.stroke()
+      } else {
+        ctx.lineWidth = hero ? 3.3 : 2.6
+        ctx.beginPath()
+        ctx.arc(0, 0, 8.8, 0, Math.PI * 2)
+        ctx.stroke()
+        if (rand() < .5) {
+          ctx.beginPath()
+          ctx.arc(2.4, -1.8, 2.3, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
+    } else if (roll < .72) {
+      // Solid rounded confetti bar / pill
+      const half = 10.5
+      ctx.lineWidth = hero ? 6.2 : 4.8
+      ctx.globalAlpha = alpha * 0.56
+      ctx.beginPath()
+      ctx.moveTo(-half, 0)
+      ctx.lineTo(half, 0)
+      ctx.stroke()
+    } else if (roll < .76) {
+      // Sweeping arc / boomerang
+      ctx.lineWidth = hero ? 4.0 : 3.0
+      ctx.beginPath()
+      ctx.arc(0, 0, 12.5, -Math.PI * 0.42, Math.PI * 0.42)
+      ctx.stroke()
+    } else if (roll < .78) {
+      // 3-ray starburst fan
+      ctx.lineWidth = hero ? 3.4 : 2.6
+      ctx.beginPath()
+      for (const ang of [-0.55, 0, 0.55]) {
+        ctx.moveTo(Math.cos(ang) * 4, Math.sin(ang) * 4)
+        ctx.lineTo(Math.cos(ang) * 14, Math.sin(ang) * 14)
+      }
+      ctx.stroke()
+    } else if (roll < .80) {
+      // 4-point geometric sparkle star
+      const r = 11.5
+      ctx.beginPath()
+      ctx.moveTo(0, -r)
+      ctx.quadraticCurveTo(0, 0, r, 0)
+      ctx.quadraticCurveTo(0, 0, 0, r)
+      ctx.quadraticCurveTo(0, 0, -r, 0)
+      ctx.quadraticCurveTo(0, 0, 0, -r)
+      ctx.closePath()
+      if (rand() < .5) {
+        ctx.globalAlpha = alpha * 0.52
+        ctx.fill()
+      } else {
+        ctx.lineWidth = hero ? 3.0 : 2.4
+        ctx.stroke()
+      }
+    } else {
+      // Sigil-inspired pure-path vector marks (8 distinct shapes)
+      ctx.lineWidth = hero ? 3.3 : 2.6
+      const mark = Math.floor(rand() * 8)
+      ctx.beginPath()
+      if (mark === 0) {
+        // Diamond-axis (echoing Tifinagh ⴶ)
+        ctx.moveTo(0, -10.5)
+        ctx.lineTo(8, 0)
+        ctx.lineTo(0, 10.5)
+        ctx.lineTo(-8, 0)
+        ctx.closePath()
+        ctx.moveTo(0, -13.5)
+        ctx.lineTo(0, 13.5)
+      } else if (mark === 1) {
+        // Forked rune (echoing Runic ᛎ)
+        ctx.moveTo(0, -12.5)
+        ctx.lineTo(0, 12.5)
+        ctx.moveTo(-7, -11.5)
+        ctx.lineTo(0, -4.5)
+        ctx.lineTo(7, -11.5)
+        ctx.moveTo(-7, 11.5)
+        ctx.lineTo(0, 4.5)
+        ctx.lineTo(7, 11.5)
+      } else if (mark === 2) {
+        // Opposing-hooks bar (echoing Glagolitic Ⱙ)
+        ctx.moveTo(-11, 0)
+        ctx.lineTo(11, 0)
+        ctx.moveTo(-11, 0)
+        ctx.quadraticCurveTo(-11, -7.5, -4, -7.5)
+        ctx.moveTo(11, 0)
+        ctx.quadraticCurveTo(11, 7.5, 4, 7.5)
+      } else if (mark === 3) {
+        // Hourglass / Othala-bowtie (echoing Runic ᛟ)
+        ctx.moveTo(-8, -10)
+        ctx.lineTo(8, -10)
+        ctx.lineTo(-8, 10)
+        ctx.lineTo(8, 10)
+        ctx.closePath()
+      } else if (mark === 4) {
+        // Rounded trident (echoing Ψ / Ⱌ)
+        ctx.moveTo(0, -11)
+        ctx.lineTo(0, 12)
+        ctx.moveTo(-8.5, -9)
+        ctx.quadraticCurveTo(-8.5, 2, 0, 2)
+        ctx.quadraticCurveTo(8.5, 2, 8.5, -9)
+      } else if (mark === 5) {
+        // Crossed sun-ring (echoing Tifinagh ⴲ / Coptic Ⲑ)
+        ctx.arc(0, 0, 8.5, 0, Math.PI * 2)
+        ctx.moveTo(-12, 0)
+        ctx.lineTo(12, 0)
+        ctx.moveTo(0, -12)
+        ctx.lineTo(0, 12)
+      } else if (mark === 6) {
+        // Syllabic chevron-dot (echoing ᑷ / ᗯ)
+        ctx.moveTo(-10, -5)
+        ctx.lineTo(-3.5, 6)
+        ctx.lineTo(0, -1)
+        ctx.lineTo(3.5, 6)
+        ctx.lineTo(10, -5)
+        ctx.stroke()
+        ctx.beginPath()
+        ctx.arc(0, -8.5, 2.2, 0, Math.PI * 2)
+        ctx.fill()
+        return
+      } else {
+        // Portal arch with crossbar (echoing П / ሀ)
+        ctx.moveTo(-8.5, 11)
+        ctx.lineTo(-8.5, -3)
+        ctx.arc(0, -3, 8.5, Math.PI, 0, false)
+        ctx.lineTo(8.5, 11)
+        ctx.moveTo(-11.5, 3.5)
+        ctx.lineTo(11.5, 3.5)
+      }
+      ctx.stroke()
+    }
+  }
+
   function dots() {
     const canvas = $('mirorDots')
     const ctx = canvas.getContext('2d')
@@ -2276,14 +2547,81 @@
     canvas.width = innerWidth * scale
     canvas.height = innerHeight * scale
     ctx.scale(scale,scale)
-    ctx.fillStyle = '#fff'
-    let seed = 917
+    ctx.clearRect(0, 0, innerWidth, innerHeight)
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    let seed = carpetSeed(active?.sourceCode || active?.shareCode)
     const rand = () => (seed = seed * 16807 % 2147483647) / 2147483647
-    for (let i = 0; i < Math.max(44,innerHeight * innerWidth / 17000); i++) {
-      ctx.globalAlpha = .06 + rand() * .17
-      ctx.beginPath()
-      ctx.arc(rand()*innerWidth,rand()*innerHeight,.65 + rand() * 1.15,0,Math.PI*2)
-      ctx.fill()
+    const cell = 104
+    const cols = Math.ceil(innerWidth / cell)
+    const rowsCount = Math.ceil(innerHeight / cell)
+    for (let row = 0; row < rowsCount; row++) {
+      for (let col = 0; col < cols; col++) {
+        const px = (col + .18 + rand() * .64) * cell
+        const py = (row + .18 + rand() * .64) * cell
+        const color = CARPET_PALETTE[Math.floor(rand() * CARPET_PALETTE.length)]
+        let accent = color
+        for (let tries = 0; tries < 4 && accent === color; tries++) {
+          accent = CARPET_PALETTE[Math.floor(rand() * CARPET_PALETTE.length)]
+        }
+        const tier = rand()
+        const hero = tier < .24
+        const size = hero ? 1.32 + rand() * .38 : tier < .82 ? .82 + rand() * .34 : .62 + rand() * .22
+        const alpha = .84 + rand() * .16
+        const angle = rand() * Math.PI * 2
+        const roll = rand()
+        ctx.save()
+        ctx.translate(px, py)
+        ctx.rotate(angle)
+        ctx.scale(size, size)
+        ctx.strokeStyle = color
+        ctx.fillStyle = color
+        ctx.globalAlpha = alpha
+        drawCarpetShape(ctx, roll, rand, alpha, color, accent, hero)
+        ctx.restore()
+
+        const fillers = 1 + (rand() < .55 ? 1 : 0)
+        for (let f = 0; f < fillers; f++) {
+          const fx = (col + rand()) * cell
+          const fy = (row + rand()) * cell
+          const fc = CARPET_PALETTE[Math.floor(rand() * CARPET_PALETTE.length)]
+          const fa = .72 + rand() * .25
+          const kind = rand()
+          ctx.save()
+          ctx.translate(fx, fy)
+          ctx.rotate(rand() * Math.PI * 2)
+          ctx.strokeStyle = fc
+          ctx.fillStyle = fc
+          ctx.globalAlpha = fa
+          if (kind < .36) {
+            ctx.beginPath()
+            ctx.arc(0, 0, 2.3 + rand() * 1.5, 0, Math.PI * 2)
+            ctx.fill()
+          } else if (kind < .52) {
+            ctx.lineWidth = 2.0
+            ctx.beginPath()
+            ctx.arc(0, 0, 2.6, 0, Math.PI * 2)
+            ctx.stroke()
+          } else if (kind < .80) {
+            const half = (9 + rand() * 5) / 2
+            ctx.lineWidth = 2.6
+            ctx.beginPath()
+            ctx.moveTo(-half, 0)
+            ctx.lineTo(half, 0)
+            ctx.stroke()
+          } else {
+            const r = 4.2
+            ctx.lineWidth = 2.3
+            ctx.beginPath()
+            ctx.moveTo(-r, 0)
+            ctx.lineTo(r, 0)
+            ctx.moveTo(0, -r)
+            ctx.lineTo(0, r)
+            ctx.stroke()
+          }
+          ctx.restore()
+        }
+      }
     }
   }
 
