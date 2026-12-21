@@ -518,7 +518,7 @@
     input = stripFormats(input);
     const trimmed = input.trimStart();
     // Bare hashtags can be ordinary card numbers. Require a verified CRC.
-    if (/^#(?:1|[\r\n])/.test(trimmed)) {
+    if (/^[?#](?:1|[\r\n])/.test(trimmed)) {
       const fragment = trimmed.slice(1).trimStart();
       if (fragment.startsWith('1')) {
         const candidate = resolveCandidate(pastedUrlCandidate('1', fragment, 1));
@@ -543,7 +543,7 @@
         // An unrelated URI cannot expose a raw code or continue an earlier one.
         tailEnd = Math.min(tailEnd, token.index);
         const end = token.index + text.length;
-        if (uri.endsWith('#') && /[\r\n]/.test(input[end]) && uriCode(uri + '1') === '1') {
+        if ((uri.endsWith('#') || uri.endsWith('?')) && /[\r\n]/.test(input[end]) && uriCode(uri + '1') === '1') {
           const next = /^\s+(1\S*)/.exec(input.slice(end));
           if (next) return pastedUrlCandidate(next[1], input, end + next[0].length);
         }
@@ -584,6 +584,12 @@
 
   const SHARE_ORIGIN = 'https://miror.dog';
   const SHARE_PAGE = SHARE_ORIGIN + '/s/';
+  const MAX_QUERY_SHARE_LINK_LENGTH = 7500;
+
+  function buildShareLink(shareCode) {
+    const separator = SHARE_PAGE.length + 1 + shareCode.length <= MAX_QUERY_SHARE_LINK_LENGTH ? '?' : '#';
+    return SHARE_PAGE + separator + shareCode;
+  }
 
   function decodeTransport(code) {
     if (code.startsWith('1')) return AsciiCodeCodec.decode(code);
@@ -598,7 +604,7 @@
   // Preserve the original wire bytes, including compression and extensions.
   function shareCodes(bytes, code = '') {
     const shareCode = code.startsWith('1') ? code : AsciiCodeCodec.encode(bytes);
-    return {shareCode, shareLink: SHARE_PAGE + '#' + shareCode};
+    return {shareCode, shareLink: buildShareLink(shareCode)};
   }
 
   function toShareCode(code) {
@@ -607,7 +613,7 @@
   }
 
   function formatMirorShareLink(code) {
-    return SHARE_PAGE + '#' + toShareCode(code);
+    return buildShareLink(toShareCode(code));
   }
 
   const TOO_LARGE = 'Share envelope is too large';

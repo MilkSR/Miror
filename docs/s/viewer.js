@@ -124,6 +124,23 @@
     return attributes.sort().join('|')
   }
 
+  const typeOf = quote => quote.tags.find(tag => tag.startsWith('variant:type:'))
+  const priceKeyOf = quote => quote.tags.find(tag => tag.startsWith('variant:pricekey:'))
+  const productOf = quote => quote.tags.find(tag => tag.startsWith('variant:product:'))
+  const specialKey = quote => quote.tags.filter(tag => tag.startsWith('variant:size:') || tag === 'variant:stamp:staff').sort().join('|')
+  function compatibleProductSubset(a, b) {
+    const prodA = productOf(a), prodB = productOf(b)
+    if (!prodA || prodA !== prodB) return false
+    const typeA = typeOf(a)
+    if (!typeA || typeA !== typeOf(b)) return false
+    if (firstEdition(a) !== firstEdition(b) || specialKey(a) !== specialKey(b)) return false
+    const keyA = priceKeyOf(a), keyB = priceKeyOf(b)
+    if (keyA && keyB && keyA !== keyB) return false
+    const attrsA = a.tags.filter(tag => !marketTag.test(tag) && !firstTag.test(tag))
+    const attrsB = b.tags.filter(tag => !marketTag.test(tag) && !firstTag.test(tag))
+    return attrsA.every(tag => attrsB.includes(tag)) || attrsB.every(tag => attrsA.includes(tag))
+  }
+
   // A market ID may cover both Holo and Reverse. A price key may cover
   // several foils. Match within the printing, foil, stamp and other attributes
   // first, using a product ID to distinguish otherwise identical variants.
@@ -137,6 +154,12 @@
       const product = old.tags.find(tag => tag.startsWith('variant:product:'))
       const exact = matches.find(item => old.tags.every(tag => item.tags.includes(tag)))
       let next = exact || (product && matches.find(item => item.tags.includes(product)))
+      if (!next && product) {
+        const subset = incoming.filter(item => remaining.has(item) && compatibleProductSubset(old, item))
+        if (subset.length === 1 && saved.filter(item => compatibleProductSubset(item, subset[0])).length === 1) {
+          next = subset[0]
+        }
+      }
       // A provider can change or omit an ID. Only an unambiguous physical
       // match can stand in for it.
       if (!next && key && matches.length === 1 && saved.filter(item => physicalKey(item) === key).length === 1) {
@@ -209,9 +232,11 @@
   // product. The daily market still identifies which row owns the price key.
   function liveFallback(row, currency, dailyPrices) {
     const quote = priceQuote(row, row.card.livePrices, currency)
-    if (currency !== 'USD' || !quote?.tags) return quote
-    const product = quote.tags.find(t => t.startsWith('variant:product:'))
-    const key = quote.tags.find(t => t.startsWith('variant:pricekey:'))
+    if (!quote?.tags) return quote
+    const product = productOf(quote)
+    if (product && dailyPrices.products[currency].some(v => compatibleProductSubset(v, quote))) return null
+    if (currency !== 'USD') return quote
+    const key = priceKeyOf(quote)
     const printing = aggregateTypes[usdFields.get(key?.split(':')[2])]?.[1]
     if (product && printing && !quote.tags.includes('variant:type:' + printing) &&
         dailyPrices.products.USD.some(v => v.tags.includes(product) && v.tags.includes(key) &&
@@ -1235,8 +1260,8 @@
     }
     if (!updateRoute) return
     try {
-      const hash = active ? '#' + active.shareCode : ''
-      const route = hash && location.pathname === '/s/' && !location.search ? hash : '/s/' + hash
+      const target = active ? new URL(active.shareLink) : null
+      const route = target ? '/s/' + target.search + target.hash : '/s/'
       if (new URL(route,location.href).href !== location.href) history.replaceState(null,'',route)
       handledURL = location.href
     } catch {
