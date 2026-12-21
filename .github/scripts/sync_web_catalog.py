@@ -157,10 +157,14 @@ USD_KEYS = {
     "unlimited-holofoil": "l", "reverse-holofoil": "r", "reverse": "r",
     "1st-edition": "f", "1st-edition-holofoil": "F", "market": "m",
 }
-USD_METRICS = (
-    "marketPrice", "market", "avg", "trend", "midPrice", "mid",
-    "lowPrice", "low", "highPrice", "high", "directLowPrice", "directLow",
-)
+USD_METRICS = ("marketPrice", "market", "avg", "trend")
+USD_ASKS = ("midPrice", "mid", "lowPrice", "low", "directLowPrice", "directLow")
+MAX_USD_ASK_CENTS = 1_000_000
+KEY_OWNER = {
+    "n": "normal", "u": "normal", "f": "normal",
+    "h": "holo", "l": "holo", "F": "holo",
+    "r": "reverse",
+}
 EUR_METRICS = ("avg", "trend", "avg30", "avg7", "avg1", "low")
 PRICE_KEYS = {
     "USD": {code: key for key, code in reversed(USD_KEYS.items())},
@@ -179,17 +183,21 @@ def cents(amount):
     return int(value) if value == int(value) else float(value)
 
 
-def first_metric(metrics, fields):
+def first_metric(metrics, fields, max_cents=None):
     for field in fields:
         value = cents(metrics.get(field))
-        if value is not None:
+        if value is not None and (max_cents is None or value < max_cents):
             return value
     return None
 
 
+def usd_metric(metrics):
+    return first_metric(metrics, USD_METRICS) or first_metric(metrics, USD_ASKS, MAX_USD_ASK_CENTS)
+
+
 def add_usd(prices, key, metrics, display=None):
     code = USD_KEYS.get(key.lower())
-    value = cents(display) or first_metric(metrics, USD_METRICS)
+    value = cents(display) or usd_metric(metrics)
     if code and value:
         prices.setdefault(code, value)
 
@@ -298,7 +306,7 @@ def detailed_usd(source, kind, tags):
     stamped = any(f"variant:stamp:{s}" in tags for s in ("1st-edition", "first-edition", "firstedition"))
     values = {}
     for key, metrics in source.items():
-        if isinstance(metrics, dict) and (amount := first_metric(metrics, USD_METRICS)):
+        if isinstance(metrics, dict) and (amount := usd_metric(metrics)):
             product = metrics.get("productId")
             values[key.lower()] = (amount, product if product is not None else metrics.get("idProduct"))
 
@@ -309,19 +317,26 @@ def detailed_usd(source, kind, tags):
         # With no printing match, Kotlin falls back to the first normalized key.
         keys = USD_BY_TYPE.get(kind, USD_BY_TYPE["other"]) + USD_ORDER + tuple(sorted(values))
     for key in keys:
+        if not stamped and key in ("1st-edition", "1st-edition-holofoil", "firstedition", "firsteditionholofoil"):
+            continue
         if key in values:
             amount, product = values[key]
             return amount, product, key
     return None
 
 
-def detailed_eur(source, kind, has_normal=False):
+def detailed_eur(source, kind, has_normal=False, is_shared=True):
     # Cardmarket puts reverse holos in -holo, and only uses -holo for a
-    # regular holo when a normal printing shares the same product ID.
-    # Exhaust the preferred printing's metric family before falling back.
+    # regular holo when an unstamped normal shares the product without reverse.
+    # Shared products exhaust their printing family first; dedicated
+    # reverse-only products check each metric pair (avg-holo, avg, ...).
     use_holo = kind == "reverse" or (kind == "holo" and has_normal)
     suffixes = ("-holo", "") if use_holo else ("", "-holo")
-    amount = first_metric(source, (k + s for s in suffixes for k in EUR_METRICS))
+    if use_holo and kind == "reverse" and not is_shared:
+        fields = (k + s for k in EUR_METRICS for s in suffixes)
+    else:
+        fields = (k + s for s in suffixes for k in EUR_METRICS)
+    amount = first_metric(source, fields)
     if amount:
         return amount, source.get("idProduct"), None
     return None
@@ -334,6 +349,7 @@ def product_prices(details, prices):
     products = defaultdict(set)
     eur_plain_normal = set()
     eur_reverse = set()
+    eur_non_reverse = set()
     for detail in details:
         cm = (detail.get("pricing") or {}).get("cardmarket") or {}
         raw_cm = cm.get("idProduct") if cm.get("idProduct") is not None else (detail.get("thirdParty") or {}).get("cardmarket")
@@ -343,22 +359,38 @@ def product_prices(details, prices):
         kind = (detail.get("type") or "").lower()
         if kind == "reverse":
             eur_reverse.add(cm_pid)
-        elif kind == "normal" and not any(t.startswith("variant:stamp:") for t in detail_tags(detail)):
-            eur_plain_normal.add(cm_pid)
+        else:
+            eur_non_reverse.add(cm_pid)
+            if kind == "normal" and not any(t.startswith("variant:stamp:") for t in detail_tags(detail)):
+                eur_plain_normal.add(cm_pid)
+
+    printing_keys = set()
+    pending = []
     for detail in details:
         pricing = detail.get("pricing")
         if not pricing:
             continue
         kind = (detail.get("type") or "").lower()
         tags = detail_tags(detail)
+        usd_sel = detailed_usd(pricing.get("tcgplayer") or {}, kind, tags)
+        if usd_sel:
+            usd_pid = tag_part(usd_sel[1]) if usd_sel[1] is not None else ""
+            printing_keys.add((usd_pid, kind))
         cm = pricing.get("cardmarket") or {}
         raw_cm = cm.get("idProduct") if cm.get("idProduct") is not None else (detail.get("thirdParty") or {}).get("cardmarket")
         cm_pid = tag_part(raw_cm) if raw_cm is not None else ""
         has_normal = bool(cm_pid and cm_pid in eur_plain_normal and cm_pid not in eur_reverse)
-        selections = {
-            "USD": detailed_usd(pricing.get("tcgplayer") or {}, kind, tags),
-            "EUR": detailed_eur(cm, kind, has_normal),
-        }
+        is_shared = bool(not cm_pid or cm_pid in eur_non_reverse)
+        eur_sel = detailed_eur(cm, kind, has_normal, is_shared)
+        pending.append((kind, tags, usd_sel, eur_sel))
+
+    for kind, tags, usd_sel, eur_sel in pending:
+        if usd_sel:
+            usd_pid = tag_part(usd_sel[1]) if usd_sel[1] is not None else ""
+            owner = KEY_OWNER.get(USD_KEYS.get(usd_sel[2]))
+            if usd_pid and owner and owner != kind and (usd_pid, owner) in printing_keys:
+                usd_sel = None
+        selections = {"USD": usd_sel, "EUR": eur_sel}
         for currency, selection in selections.items():
             if not selection:
                 continue

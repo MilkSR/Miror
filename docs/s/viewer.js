@@ -281,7 +281,7 @@
         const scalar = fieldQuote(source, 'p', currency)
         if (scalar) return scalar
       }
-      for (const key of currency === 'EUR' ? (first ? '' : 'ateATE') : keys) {
+      for (const key of currency === 'EUR' ? (first ? '' : (printing === 'reverse' ? 'ATEate' : 'ateATE')) : keys) {
         if (own(aggregateTypes,key) && fieldCoveredByProduct(products,key)) continue
         const quote = fieldQuote(source,key,currency)
         if (!quote) continue
@@ -336,10 +336,12 @@
       // or a different card size is a last resort unless explicitly saved.
       const subset = pick(same.filter(contains))
       if (subset && extraFinish(subset, attributes) < staffOrOversized) return estimate(subset)
-      if (currency === 'USD' && !same.length && typeTag && attributes.length === 1) {
+      if (!same.length && typeTag && attributes.length === 1) {
         const type = typeTag.slice('variant:type:'.length)
         if (type !== printing) {
-          const field = printingField(sources,products,first,type)
+          const field = currency === 'USD'
+            ? printingField(sources,products,first,type)
+            : aggregateEstimate(sources,currency,first,type,products)
           if (field) return estimate(field)
         }
       }
@@ -428,12 +430,15 @@
     return quotes
   }
 
-  function cardmarketQuote(source, type, hasNormal = false) {
+  function cardmarketQuote(source, type, hasNormal = false, isShared = true) {
     if (!source || (source.unit && source.unit !== 'EUR')) return null
     if (type == null) return metric(source, eurMetrics)
     const useHolo = type === 'reverse' || (type === 'holo' && hasNormal)
     const suffixes = useHolo ? ['-holo',''] : ['','-holo']
-    return metric(source, suffixes.flatMap(suffix => eurMetrics.map(key => key + suffix)))
+    const fields = useHolo && type === 'reverse' && !isShared
+      ? eurMetrics.flatMap(key => suffixes.map(suffix => key + suffix))
+      : suffixes.flatMap(suffix => eurMetrics.map(key => key + suffix))
+    return metric(source, fields)
   }
 
   const tagPart = value => String(value).trim().toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')
@@ -473,8 +478,10 @@
     if (aggregate.size && ![...aggregate.keys()].some(key => usdFields.has(key))) {
       addField('m',aggregate.get(ordered.find(key => aggregate.has(key))))
     }
-    const market = cardmarketQuote(eur) || cardmarketQuote(eur,'reverse')
-    if (market) addField(market.metric.endsWith('-holo') ? 'A' : 'a',market)
+    const baseMarket = cardmarketQuote(eur)
+    if (baseMarket) addField('a', baseMarket)
+    const holoMarket = eur && (!eur.unit || eur.unit === 'EUR') ? metric(eur, eurMetrics.map(k => k + '-holo')) : null
+    if (holoMarket) addField('A', holoMarket)
 
     const details = data.variants_detailed
     if (!Array.isArray(details)) return prices
@@ -482,13 +489,17 @@
     // distinct product (e.g. Master Ball) can use a different market key.
     const eurPlainNormal = new Set()
     const eurReverse = new Set()
+    const eurNonReverse = new Set()
     for (const detail of details) {
       const rawCmId = detail?.pricing?.cardmarket?.idProduct ?? detail?.thirdParty?.cardmarket
       if (rawCmId == null || !String(rawCmId).trim()) continue
       const key = tagPart(rawCmId)
       const kind = String(detail.type || '').toLowerCase()
       if (kind === 'reverse') eurReverse.add(key)
-      else if (kind === 'normal' && !productTags(detail).some(t => t.startsWith('variant:stamp:'))) eurPlainNormal.add(key)
+      else {
+        eurNonReverse.add(key)
+        if (kind === 'normal' && !productTags(detail).some(t => t.startsWith('variant:stamp:'))) eurPlainNormal.add(key)
+      }
     }
     const printingKeys = new Set()
     const offers = []
@@ -516,7 +527,12 @@
       const cm = detail.pricing.cardmarket
       const rawCmId = cm?.idProduct ?? detail?.thirdParty?.cardmarket
       const cmId = rawCmId != null ? tagPart(rawCmId) : ''
-      const quote = cardmarketQuote(cm, type, Boolean(cmId && eurPlainNormal.has(cmId) && !eurReverse.has(cmId)))
+      const quote = cardmarketQuote(
+        cm,
+        type,
+        Boolean(cmId && eurPlainNormal.has(cmId) && !eurReverse.has(cmId)),
+        Boolean(!cmId || eurNonReverse.has(cmId)),
+      )
       if (quote) {
         const attributes = tags.slice()
         if (cm.idProduct != null) attributes.push('variant:product:' + tagPart(cm.idProduct))

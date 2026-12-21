@@ -21,7 +21,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from sync_web_catalog import (
-    CLASSIC_NUMBERS, OUTPUT, PRICE_KEYS, USD_KEYS, add_product,
+    CLASSIC_NUMBERS, KEY_OWNER, OUTPUT, PRICE_KEYS, USD_KEYS, add_product,
     candidate_remote_ids, detail_tags, detailed_eur, detailed_usd, tag_part,
 )
 
@@ -251,29 +251,29 @@ def name_key(value):
 
 
 def daily_products(details):
-    # A product shared across printings needs a matching USD key. A distinct
-    # product (e.g. Master Ball Reverse) may legitimately use a Holofoil key.
-    types = defaultdict(set)
+    # A product shared across printings needs a matching USD key when a sibling
+    # owns that key. Unclaimed keys (e.g. Master Ball Reverse or Cracked Ice
+    # Holo under reverse-holofoil) remain available, matching live Kotlin/JS.
     eur_plain_normal = set()
     eur_reverse = set()
+    eur_non_reverse = set()
     for detail, _ in details:
-        product = detail["thirdParty"].get("tcgplayer")
-        types[product].add(detail.get("type"))
         eur_product = detail["thirdParty"].get("cardmarket")
         if eur_product is not None and str(eur_product).strip():
             kind = (detail.get("type") or "").lower()
             if kind == "reverse":
                 eur_reverse.add(eur_product)
-            elif kind == "normal":
-                tags = detail_tags({k: detail[k] for k in ATTRIBUTES if k in detail})
-                if not any(t.startswith("variant:stamp:") for t in tags):
-                    eur_plain_normal.add(eur_product)
+            else:
+                eur_non_reverse.add(eur_product)
+                if kind == "normal":
+                    tags = detail_tags({k: detail[k] for k in ATTRIBUTES if k in detail})
+                    if not any(t.startswith("variant:stamp:") for t in tags):
+                        eur_plain_normal.add(eur_product)
 
-    rows = defaultdict(list)
-    compact = [None, None]
-    simple = True
+    printing_keys = set()
+    pending = []
     for detail, pricing in details:
-        kind = detail.get("type", "")
+        kind = (detail.get("type") or "").lower()
         tags = detail_tags({k: detail[k] for k in ATTRIBUTES if k in detail})
         us = pricing["tcgplayer"] or {}
         # Keep first-edition aggregates available without attaching them to
@@ -281,13 +281,26 @@ def daily_products(details):
         if not any(tag in tags for tag in ("variant:stamp:1st-edition", "variant:stamp:first-edition",
                                            "variant:stamp:firstedition")):
             us = {k: v for k, v in us.items() if USD_KEYS[k] not in ("f", "F")}
-        if len(types[detail["thirdParty"].get("tcgplayer")]) > 1:
-            keys = {"normal": "nuf", "holo": "hlF", "reverse": "r"}.get(kind)
-            if keys:
-                us = {k: v for k, v in us.items() if USD_KEYS[k] in keys}
+        usd_sel = detailed_usd(us, kind, tags)
+        if usd_sel:
+            usd_pid = tag_part(usd_sel[1]) if usd_sel[1] is not None else ""
+            printing_keys.add((usd_pid, kind))
         eur_product = detail["thirdParty"].get("cardmarket")
         has_normal = eur_product in eur_plain_normal and eur_product not in eur_reverse
-        selections = (detailed_usd(us, kind, tags), detailed_eur(pricing["cardmarket"] or {}, kind, has_normal))
+        is_shared = not eur_product or eur_product in eur_non_reverse
+        eur_sel = detailed_eur(pricing["cardmarket"] or {}, kind, has_normal, is_shared)
+        pending.append((kind, tags, usd_sel, eur_sel))
+
+    rows = defaultdict(list)
+    compact = [None, None]
+    simple = True
+    for kind, tags, usd_sel, eur_sel in pending:
+        if usd_sel:
+            usd_pid = tag_part(usd_sel[1]) if usd_sel[1] is not None else ""
+            owner = KEY_OWNER.get(USD_KEYS.get(usd_sel[2]))
+            if usd_pid and owner and owner != kind and (usd_pid, owner) in printing_keys:
+                usd_sel = None
+        selections = (usd_sel, eur_sel)
         for i, selection in enumerate(selections):
             if not selection:
                 continue
