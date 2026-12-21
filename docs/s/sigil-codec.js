@@ -543,7 +543,7 @@
         // An unrelated URI cannot expose a raw code or continue an earlier one.
         tailEnd = Math.min(tailEnd, token.index);
         const end = token.index + text.length;
-        if ((uri.endsWith('#') || uri.endsWith('?')) && /[\r\n]/.test(input[end]) && uriCode(uri + '1') === '1') {
+        if ((uri.endsWith('#') || uri.endsWith('?') || /\/s\/$/i.test(uri)) && /[\r\n]/.test(input[end]) && uriCode(uri + '1') === '1') {
           const next = /^\s+(1\S*)/.exec(input.slice(end));
           if (next) return pastedUrlCandidate(next[1], input, end + next[0].length);
         }
@@ -584,10 +584,10 @@
 
   const SHARE_ORIGIN = 'https://miror.dog';
   const SHARE_PAGE = SHARE_ORIGIN + '/s/';
-  const MAX_QUERY_SHARE_LINK_LENGTH = 7500;
+  const MAX_PATH_SHARE_LINK_LENGTH = 7500;
 
   function buildShareLink(shareCode) {
-    const separator = SHARE_PAGE.length + 1 + shareCode.length <= MAX_QUERY_SHARE_LINK_LENGTH ? '?' : '#';
+    const separator = SHARE_PAGE.length + shareCode.length <= MAX_PATH_SHARE_LINK_LENGTH ? '' : '#';
     return SHARE_PAGE + separator + shareCode;
   }
 

@@ -127,8 +127,18 @@
   const typeOf = quote => quote.tags.find(tag => tag.startsWith('variant:type:'))
   const priceKeyOf = quote => quote.tags.find(tag => tag.startsWith('variant:pricekey:'))
   const productOf = quote => quote.tags.find(tag => tag.startsWith('variant:product:'))
+  function splitIdentityAndFoils(quote) {
+    const identity = [], foils = []
+    for (const tag of quote.tags) {
+      if (marketTag.test(tag) || firstTag.test(tag) || tag === 'variant:size:standard' ||
+          tag === 'variant:subtype:unlimited' || tag.startsWith('variant:language:')) continue
+      if (tag.startsWith('variant:foil:')) foils.push(tag)
+      else identity.push(tag)
+    }
+    return [identity.sort().join('|'), foils.sort().join('|')]
+  }
   const specialKey = quote => quote.tags.filter(tag => tag.startsWith('variant:size:') || tag === 'variant:stamp:staff').sort().join('|')
-  function compatibleProductSubset(a, b) {
+  function unsharedProductSubset(a, b) {
     const prodA = productOf(a), prodB = productOf(b)
     if (!prodA || prodA !== prodB) return false
     const typeA = typeOf(a)
@@ -136,9 +146,20 @@
     if (firstEdition(a) !== firstEdition(b) || specialKey(a) !== specialKey(b)) return false
     const keyA = priceKeyOf(a), keyB = priceKeyOf(b)
     if (keyA && keyB && keyA !== keyB) return false
-    const attrsA = a.tags.filter(tag => !marketTag.test(tag) && !firstTag.test(tag))
-    const attrsB = b.tags.filter(tag => !marketTag.test(tag) && !firstTag.test(tag))
+    const attrsA = a.tags.filter(tag => !marketTag.test(tag) && !firstTag.test(tag) && tag !== 'variant:size:standard' && !tag.startsWith('variant:language:'))
+    const attrsB = b.tags.filter(tag => !marketTag.test(tag) && !firstTag.test(tag) && tag !== 'variant:size:standard' && !tag.startsWith('variant:language:'))
     return attrsA.every(tag => attrsB.includes(tag)) || attrsB.every(tag => attrsA.includes(tag))
+  }
+  function compatibleProductSubset(a, b) {
+    const prodA = productOf(a), prodB = productOf(b)
+    if (!prodA || prodA !== prodB) return false
+    if (!typeOf(a) || firstEdition(a) !== firstEdition(b)) return false
+    const keyA = priceKeyOf(a), keyB = priceKeyOf(b)
+    if (keyA && keyB && keyA !== keyB) return false
+    const [idA, foilsA] = splitIdentityAndFoils(a)
+    const [idB, foilsB] = splitIdentityAndFoils(b)
+    if (idA !== idB) return false
+    return foilsA === foilsB || !foilsA || !foilsB
   }
 
   // A market ID may cover both Holo and Reverse. A price key may cover
@@ -155,8 +176,11 @@
       const exact = matches.find(item => old.tags.every(tag => item.tags.includes(tag)))
       let next = exact || (product && matches.find(item => item.tags.includes(product)))
       if (!next && product) {
-        const subset = incoming.filter(item => remaining.has(item) && compatibleProductSubset(old, item))
-        if (subset.length === 1 && saved.filter(item => compatibleProductSubset(item, subset[0])).length === 1) {
+        const unshared = saved.filter(item => productOf(item) === product).length === 1 &&
+          incoming.filter(item => productOf(item) === product).length === 1
+        const matchFn = unshared ? unsharedProductSubset : compatibleProductSubset
+        const subset = incoming.filter(item => remaining.has(item) && matchFn(old, item))
+        if (subset.length === 1 && saved.filter(item => matchFn(item, subset[0])).length === 1) {
           next = subset[0]
         }
       }
@@ -234,7 +258,14 @@
     const quote = priceQuote(row, row.card.livePrices, currency)
     if (!quote?.tags) return quote
     const product = productOf(quote)
-    if (product && dailyPrices.products[currency].some(v => compatibleProductSubset(v, quote))) return null
+    if (product) {
+      const dailyList = dailyPrices.products[currency]
+      const liveList = row.card.livePrices.products[currency]
+      const dailySameId = dailyList.filter(v => productOf(v) === product)
+      if (dailySameId.length === 1 && liveList.filter(v => productOf(v) === product).length === 1 &&
+          unsharedProductSubset(dailySameId[0], quote)) return null
+      if (dailyList.some(v => compatibleProductSubset(v, quote))) return null
+    }
     if (currency !== 'USD') return quote
     const key = priceKeyOf(quote)
     const printing = aggregateTypes[usdFields.get(key?.split(':')[2])]?.[1]
@@ -1261,7 +1292,7 @@
     if (!updateRoute) return
     try {
       const target = active ? new URL(active.shareLink) : null
-      const route = target ? '/s/' + target.search + target.hash : '/s/'
+      const route = target ? target.pathname + target.search + target.hash : '/s/'
       if (new URL(route,location.href).href !== location.href) history.replaceState(null,'',route)
       handledURL = location.href
     } catch {
