@@ -480,13 +480,15 @@
     if (!Array.isArray(details)) return prices
     // A shared product ID needs a price key for the actual printing. A
     // distinct product (e.g. Master Ball) can use a different market key.
-    const eurTypes = new Map()
+    const eurPlainNormal = new Set()
+    const eurReverse = new Set()
     for (const detail of details) {
       const rawCmId = detail?.pricing?.cardmarket?.idProduct ?? detail?.thirdParty?.cardmarket
       if (rawCmId == null || !String(rawCmId).trim()) continue
       const key = tagPart(rawCmId)
-      if (!eurTypes.has(key)) eurTypes.set(key, new Set())
-      eurTypes.get(key).add(String(detail.type || '').toLowerCase())
+      const kind = String(detail.type || '').toLowerCase()
+      if (kind === 'reverse') eurReverse.add(key)
+      else if (kind === 'normal' && !productTags(detail).some(t => t.startsWith('variant:stamp:'))) eurPlainNormal.add(key)
     }
     const printingKeys = new Set()
     const offers = []
@@ -514,7 +516,7 @@
       const cm = detail.pricing.cardmarket
       const rawCmId = cm?.idProduct ?? detail?.thirdParty?.cardmarket
       const cmId = rawCmId != null ? tagPart(rawCmId) : ''
-      const quote = cardmarketQuote(cm, type, Boolean(cmId && eurTypes.get(cmId)?.has('normal')))
+      const quote = cardmarketQuote(cm, type, Boolean(cmId && eurPlainNormal.has(cmId) && !eurReverse.has(cmId)))
       if (quote) {
         const attributes = tags.slice()
         if (cm.idProduct != null) attributes.push('variant:product:' + tagPart(cm.idProduct))

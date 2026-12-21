@@ -254,13 +254,20 @@ def daily_products(details):
     # A product shared across printings needs a matching USD key. A distinct
     # product (e.g. Master Ball Reverse) may legitimately use a Holofoil key.
     types = defaultdict(set)
-    eur_types = defaultdict(set)
+    eur_plain_normal = set()
+    eur_reverse = set()
     for detail, _ in details:
         product = detail["thirdParty"].get("tcgplayer")
         types[product].add(detail.get("type"))
         eur_product = detail["thirdParty"].get("cardmarket")
         if eur_product is not None and str(eur_product).strip():
-            eur_types[eur_product].add((detail.get("type") or "").lower())
+            kind = (detail.get("type") or "").lower()
+            if kind == "reverse":
+                eur_reverse.add(eur_product)
+            elif kind == "normal":
+                tags = detail_tags({k: detail[k] for k in ATTRIBUTES if k in detail})
+                if not any(t.startswith("variant:stamp:") for t in tags):
+                    eur_plain_normal.add(eur_product)
 
     rows = defaultdict(list)
     compact = [None, None]
@@ -279,7 +286,7 @@ def daily_products(details):
             if keys:
                 us = {k: v for k, v in us.items() if USD_KEYS[k] in keys}
         eur_product = detail["thirdParty"].get("cardmarket")
-        has_normal = "normal" in eur_types.get(eur_product, ())
+        has_normal = eur_product in eur_plain_normal and eur_product not in eur_reverse
         selections = (detailed_usd(us, kind, tags), detailed_eur(pricing["cardmarket"] or {}, kind, has_normal))
         for i, selection in enumerate(selections):
             if not selection:

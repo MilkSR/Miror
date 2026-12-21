@@ -332,13 +332,19 @@ def product_prices(details, prices):
     variants = defaultdict(list)
     simple = defaultdict(list)
     products = defaultdict(set)
-    eur_types = defaultdict(set)
+    eur_plain_normal = set()
+    eur_reverse = set()
     for detail in details:
         cm = (detail.get("pricing") or {}).get("cardmarket") or {}
         raw_cm = cm.get("idProduct") if cm.get("idProduct") is not None else (detail.get("thirdParty") or {}).get("cardmarket")
         cm_pid = tag_part(raw_cm) if raw_cm is not None else ""
-        if cm_pid:
-            eur_types[cm_pid].add((detail.get("type") or "").lower())
+        if not cm_pid:
+            continue
+        kind = (detail.get("type") or "").lower()
+        if kind == "reverse":
+            eur_reverse.add(cm_pid)
+        elif kind == "normal" and not any(t.startswith("variant:stamp:") for t in detail_tags(detail)):
+            eur_plain_normal.add(cm_pid)
     for detail in details:
         pricing = detail.get("pricing")
         if not pricing:
@@ -348,9 +354,10 @@ def product_prices(details, prices):
         cm = pricing.get("cardmarket") or {}
         raw_cm = cm.get("idProduct") if cm.get("idProduct") is not None else (detail.get("thirdParty") or {}).get("cardmarket")
         cm_pid = tag_part(raw_cm) if raw_cm is not None else ""
+        has_normal = bool(cm_pid and cm_pid in eur_plain_normal and cm_pid not in eur_reverse)
         selections = {
             "USD": detailed_usd(pricing.get("tcgplayer") or {}, kind, tags),
-            "EUR": detailed_eur(cm, kind, "normal" in eur_types.get(cm_pid, ())),
+            "EUR": detailed_eur(cm, kind, has_normal),
         }
         for currency, selection in selections.items():
             if not selection:
