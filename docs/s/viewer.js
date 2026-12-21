@@ -1188,7 +1188,7 @@
     return [...new Set(ordered.filter(Boolean))]
   }
 
-  function artwork({card, lang}, high = false, eager = false) {
+  function artwork({card, lang}, high = false) {
     const view = currentView
     const frame = element('span','art')
     const fallback = element('span','fallback')
@@ -1251,7 +1251,7 @@
       }
       show(englishCandidates)
     }
-    if (images && !eager && !high) {
+    if (images && !high) {
       pending.set(frame,start)
       images.observe(frame)
     } else queueMicrotask(start)
@@ -2338,12 +2338,7 @@
     }
     window.addEventListener('popstate',navigate)
     window.addEventListener('hashchange',navigate)
-    catalog().then(data => {
-      for (const cardId of ['sv4-199','sv10-231','sv3pt5-199']) {
-        const card = cardIdentity(cardId,data)
-        $('fan').append(artwork({card,lang:'en'},false,true))
-      }
-    }).catch(() => { $('fan').hidden = true })
+    catalog().catch(() => {})
     loadPriceSnapshot()
     dots()
     window.addEventListener('resize',dots,{passive:true})
