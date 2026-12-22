@@ -1981,7 +1981,7 @@
   const fieldLabels = {
     n:'Normal', h:'Holo', r:'Reverse Holo', f:'1st Edition', F:'1st Edition Holo',
     u:'Unlimited', l:'Unlimited Holo',
-    a:'Regular', t:'Regular', e:'Regular', A:'Holo', T:'Holo', E:'Holo'
+    a:'Regular', t:'Regular', e:'Regular', A:'Reverse Holo', T:'Reverse Holo', E:'Reverse Holo'
   }
   const attributeLabels = {
     normal:'Standard', holofoil:'Holo', reverse:'Reverse Holo', 'reverse-holofoil':'Reverse Holo',

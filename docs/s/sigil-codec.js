@@ -354,7 +354,9 @@
       const code = candidate(field.slice(equals + 1));
       if (code) return code;
     }
-    return candidate(path) || wrapped;
+    const trimmedPath = path.replace(/[.,!?;)\]}>\u00bb"'\u201d\u2019\x60\u2026]+$/u, '');
+    const cleanPath = trimmedPath.endsWith('/') ? trimmedPath.slice(0, -1) : trimmedPath;
+    return (!cleanPath.includes('/') && candidate(cleanPath)) || wrapped;
   }
 
   function validCompatible(code) {
@@ -518,8 +520,8 @@
     input = stripFormats(input);
     const trimmed = input.trimStart();
     // Bare hashtags can be ordinary card numbers. Require a verified CRC.
-    if (/^[?#](?:1|[\r\n])/.test(trimmed)) {
-      const fragment = trimmed.slice(1).trimStart();
+    if (/^[?#](?:1|%31|[\r\n])/i.test(trimmed)) {
+      const fragment = decodePercentRuns(trimmed.slice(1).trimStart());
       if (fragment.startsWith('1')) {
         const candidate = resolveCandidate(pastedUrlCandidate('1', fragment, 1));
         if (!candidate) return null;
@@ -544,8 +546,9 @@
         tailEnd = Math.min(tailEnd, token.index);
         const end = token.index + text.length;
         if ((uri.endsWith('#') || uri.endsWith('?') || uri.endsWith('=') || /\/s\/$/i.test(uri)) && /[\r\n]/.test(input[end]) && uriCode(uri + '1') === '1') {
-          const next = /^\s+(1\S*)/.exec(input.slice(end));
-          if (next) return pastedUrlCandidate(next[1], input, end + next[0].length);
+          const next = /^\s+(\S+)/.exec(input.slice(end));
+          const head = next && decodePercentRuns(next[1]);
+          if (head && head.startsWith('1')) return pastedUrlCandidate(head, input, end + next[0].length);
         }
         const start = uriCode(uri);
         if (!start) continue;
