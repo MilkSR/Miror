@@ -15,8 +15,9 @@ body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-dir
 body:has(dialog:modal) { overflow: hidden }
 [hidden] { display: none !important }
 #mirorDots { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -2; pointer-events: none; opacity: .38; transition: opacity .25s ease }
-body:has(#welcome:not([hidden]))::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: radial-gradient(ellipse 460px 260px at 50% 50%, rgba(8,9,13,.88) 38%, rgba(8,9,13,0) 100%) }
-body:has(#collection:not([hidden])) #mirorDots { opacity: .12 }
+html:not(.opening) body:has(#welcome:not([hidden]))::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; background: radial-gradient(ellipse 460px 260px at 50% 50%, rgba(8,9,13,.88) 38%, rgba(8,9,13,0) 100%) }
+html.opening #mirorDots, body:has(#collection:not([hidden])) #mirorDots { opacity: .12 }
+html.opening #welcome { display: none }
 button, input, select, a { font: inherit; color: inherit; text-decoration: none }
 button, input, select { background: none; border: none; padding: 0; min-width: 0 }
 button, select, a { cursor: pointer; touch-action: manipulation }
@@ -83,6 +84,11 @@ header .wrap { height: calc(var(--top) - 1px) }
 .product { padding-left: 15px; margin-left: 6px; border-left: var(--line); color: var(--muted); font-weight: 500 }
 main { flex: 1; display: grid; grid-template-columns: minmax(0,1fr) }
 footer { font-size: 13px; color: var(--muted); padding: 24px 0 max(24px, env(safe-area-inset-bottom)); border-top: var(--line) }
+#opening { display: none; margin: auto; align-items: center; gap: 10px; color: var(--muted); font-weight: 500; padding: 12px 20px; border-radius: var(--radius); background: var(--surface); border: var(--line) }
+html.opening #opening { display: flex }
+.spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(255,255,255,.2); border-top-color: #35e7ff; animation: spin .75s linear infinite }
+@keyframes spin { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-top-color: #fff } }
 #welcome { text-align: center; margin: auto; width: min(100%, 640px); padding: clamp(28px,7vh,96px) 0 }
 #welcome h1 { font-size: clamp(30px, 5vw, 54px); letter-spacing: -.034em }
 #welcome > p { font-size: clamp(15px, 2vw, 18px); margin: 12px auto 28px; text-wrap: balance }

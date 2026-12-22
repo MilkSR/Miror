@@ -1520,6 +1520,7 @@
     $('sections').replaceChildren()
     $('tabs').replaceChildren()
     $('openApp').removeAttribute('href')
+    clearOpening()
     dots()
     window.scrollTo(0,0)
   }
@@ -1622,6 +1623,7 @@
       $('welcome').hidden = true
       $('collection').hidden = $('add').hidden = false
       $('title').textContent = 'Binder ' + active.id
+      clearOpening()
       dots()
       updateStats()
       setShare(binder,incoming,key)
@@ -1636,6 +1638,8 @@
       else requestAnimationFrame(() => scheduleCheck(view,0))
     } catch (error) {
       if (token !== operation) return
+      clearOpening()
+      if (!active) dots()
       if (active && !$('sheet').open) showLoader()
       const reason = (error.message || 'Invalid code').replace(/[.!]+$/, '')
       $('loadError').textContent = reason.slice(0,200) +
@@ -2539,7 +2543,10 @@
     }
   }
 
+  const clearOpening = () => document.documentElement.classList.remove('opening')
+
   function dots() {
+    if (document.documentElement.classList.contains('opening')) return
     const canvas = $('mirorDots')
     const ctx = canvas.getContext('2d')
     if (!ctx) return
@@ -2665,6 +2672,10 @@
     const incoming = () => location.hash || location.search || !/^\/s\/?(index\.html)?$/.test(location.pathname)
     if (incoming()) openCode(route())
     else if (last) openCode(last.code,last)
+    else {
+      clearOpening()
+      dots()
+    }
     function navigate() {
       if (handledURL === location.href) return
       handledURL = location.href
@@ -2678,7 +2689,6 @@
     window.addEventListener('hashchange',navigate)
     catalog().catch(() => {})
     loadPriceSnapshot()
-    dots()
     window.addEventListener('resize',dots,{passive:true})
   }
   initialize()
