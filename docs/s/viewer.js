@@ -2243,7 +2243,8 @@
     event.preventDefault()
     const input = $('code')
     const normalized = text
-      .replace(/([?#=]|\/s\/)[ \t]*(?:\r\n?|\n)[ \t]*(?=(?:%(?:e2%80%8[b-f]|c2%ad|ef%bb%bf))*(?:1|%31|(?:Miror|M|MIROR-SIGIL|MIROR-COMPAT-1)(?::|%3[aA])))/gi, '$1')
+      .replace(/((?:miror:\/\/(?:s|sigil)|https?:\/\/(?:www\.)?miror\.dog\/s))[ \t\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]*(?:\r\n?|\n)[ \t\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]*(?=[?#/])/gi, '$1')
+      .replace(/([?#=]|\/(?:s|sigil)\/)[ \t\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]*(?:\r\n?|\n)[ \t\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]*(?=(?:[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]|%(?:c2%ad|e2%80%(?:8[b-f]|a[a-e])|e2%81%a[0-9]|ef%bb%bf))*(?:1|%31|(?:Miror|M|MIROR-SIGIL|MIROR-COMPAT-1)(?::|%3[aA])))/gi, '$1')
       .replace(/\r\n?|\n/g, ' ')
     input.setRangeText(normalized, input.selectionStart, input.selectionEnd, 'end')
     input.dispatchEvent(new Event('input', {bubbles:true}))

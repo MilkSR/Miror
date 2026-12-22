@@ -545,10 +545,21 @@
         // An unrelated URI cannot expose a raw code or continue an earlier one.
         tailEnd = Math.min(tailEnd, token.index);
         const end = token.index + text.length;
-        if ((uri.endsWith('#') || uri.endsWith('?') || uri.endsWith('=') || /\/s\/$/i.test(uri)) && /[\r\n]/.test(input[end]) && uriCode(uri + '1') === '1') {
-          const next = /^\s+(\S+)/.exec(input.slice(end));
-          const head = next && decodePercentRuns(next[1]);
-          if (head && head.startsWith('1')) return pastedUrlCandidate(head, input, end + next[0].length);
+        if (/[\r\n]/.test(input[end])) {
+          const delimiterSplit = (uri.endsWith('#') || uri.endsWith('?') || uri.endsWith('=') || uri.endsWith('/')) &&
+            uriCode(uri + '1') === '1';
+          const hostSplit = !delimiterSplit && !uri.endsWith('/') && !/[?#]/.test(uri) && uriCode(uri + '/1') === '1';
+          if (delimiterSplit || hostSplit) {
+            const next = /^\s+(\S+)/.exec(input.slice(end));
+            if (next && (delimiterSplit || /^[?#\/]/.test(next[1]))) {
+              const joinedCode = uriCode(uri + next[1]);
+              if (joinedCode) {
+                const candidate = pastedUrlCandidate(joinedCode, input, end + next[0].length);
+                if (candidate) return candidate;
+              }
+              if (delimiterSplit) continue;
+            }
+          }
         }
         const start = uriCode(uri);
         if (!start) continue;
