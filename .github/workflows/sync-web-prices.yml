@@ -2,8 +2,9 @@ name: Sync web prices
 
 on:
   schedule:
-    - cron: '25 21 * * *'
-    - cron: '30 2 * * *'
+    # Staggered off-peak prime/odd minutes every 30 min to dodge GitHub :00/:15/:30/:45 cron queues.
+    # Unchanged ticks do a <1 KB preflight and exit in ~3s without cloning cards-database or hitting TCGCSV groups.
+    - cron: '13,43 * * * *'
   push:
     branches: [main]
     paths:
@@ -36,17 +37,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Read the current public catalog and builder
-        run: git clone --depth=1 --branch main --single-branch "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
-      - name: Build and verify daily snapshot
-        id: build
+      - name: Sparse-checkout catalog and price scripts
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --filter=blob:none --no-checkout --branch main --single-branch \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          git sparse-checkout init --no-cone
+          git sparse-checkout set /docs/s/catalog.json '/.github/scripts/**'
+          git checkout
+      - name: Lightweight upstream preflight (<1 KB)
+        id: preflight
         env:
           FORCE: ${{ inputs.force }}
           REFETCH_USD: ${{ inputs.refetch_usd }}
         run: |
           set -euo pipefail
-          folder=$(mktemp -d "$RUNNER_TEMP/web-prices.XXXXXXXX")
-          args=()
+          args=(--preflight-output "$GITHUB_OUTPUT")
           ref=refs/heads/web-prices
           head=$(git ls-remote --refs origin "$ref")
           expected=${head%%[[:space:]]*}
@@ -57,9 +63,44 @@ jobs:
           fi
           echo "expected=$expected" >> "$GITHUB_OUTPUT"
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
-          if [[ "$REFETCH_USD" == true || "$GITHUB_EVENT_NAME" == push ]]; then args+=(--refetch-usd); fi
-          python3 -B .github/scripts/sync_web_prices.py \
-            --output "$folder/prices.json" "${args[@]}"
+          if [[ "$REFETCH_USD" == true ]]; then args+=(--refetch-usd); fi
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then args+=(--rebuild); fi
+          python3 -B .github/scripts/sync_web_prices.py "${args[@]}"
+      - name: Cache parsed TCGdex card metadata
+        if: steps.preflight.outputs.changed == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.tcgdex_key }}.json.gz
+          key: web-prices-${{ steps.preflight.outputs.tcgdex_key }}
+      - name: Cache TCGplayer USD index
+        if: steps.preflight.outputs.changed == 'true' && inputs.refetch_usd != true
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.usd_key }}.json.gz
+          key: web-prices-${{ steps.preflight.outputs.usd_key }}
+      - name: Cache Cardmarket EUR guide
+        if: steps.preflight.outputs.changed == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.eur_key }}.json.gz
+          key: web-prices-${{ steps.preflight.outputs.eur_key }}
+      - name: Build and verify daily snapshot
+        if: steps.preflight.outputs.changed == 'true'
+        id: build
+        env:
+          FORCE: ${{ inputs.force }}
+          REFETCH_USD: ${{ inputs.refetch_usd }}
+        run: |
+          set -euo pipefail
+          folder=$(mktemp -d "$RUNNER_TEMP/web-prices.XXXXXXXX")
+          args=(--output "$folder/prices.json" --cache-dir "$RUNNER_TEMP/price-cache")
+          if [[ -f "$RUNNER_TEMP/previous-prices.json" ]]; then
+            args+=(--previous-prices "$RUNNER_TEMP/previous-prices.json")
+          fi
+          if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          if [[ "$REFETCH_USD" == true ]]; then args+=(--refetch-usd); fi
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then args+=(--rebuild); fi
+          python3 -B .github/scripts/sync_web_prices.py "${args[@]}"
           if [[ -f "$folder/prices.json" ]]; then
             python3 -m json.tool "$folder/prices.json" > /dev/null
             echo "folder=$folder" >> "$GITHUB_OUTPUT"
@@ -69,7 +110,7 @@ jobs:
         working-directory: ${{ steps.build.outputs.folder }}
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED: ${{ steps.build.outputs.expected }}
+          EXPECTED: ${{ steps.preflight.outputs.expected }}
         run: |
           set -euo pipefail
           git init

@@ -3,11 +3,15 @@
 
 import argparse
 import gzip
+import hashlib
+import http.client
 import json
 import math
 import re
+import ssl
 import subprocess
 import tempfile
+import threading
 import time
 import unicodedata
 from collections import Counter, defaultdict
@@ -18,6 +22,7 @@ from http.client import HTTPException
 from pathlib import Path
 from threading import Lock
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from sync_web_catalog import (
@@ -29,9 +34,11 @@ from sync_web_catalog import (
 DATABASE = "https://github.com/tcgdex/cards-database.git"
 TCGCSV = "https://tcgcsv.com/tcgplayer/3"
 GUIDE = "https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_6.json"
-HEADERS = {"User-Agent": "MirorWebPriceSync/1.0 (+https://miror.dog)"}
+USER_AGENT = "MirorWebPriceSync/1.0 (+https://miror.dog)"
+HEADERS = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"}
 ATTRIBUTES = ("type", "subtype", "size", "stamp", "foil")
 MIN_CARDS = 15_000
+CREATED_AT_RE = re.compile(rb'"createdAt"\s*:\s*"([^"]+)"')
 
 
 def throttle_delay(header):
@@ -48,6 +55,64 @@ def throttle_delay(header):
 
 tcgcsv_lock = Lock()
 tcgcsv_ready = 0.0
+tcgcsv_local = threading.local()
+ssl_context = ssl.create_default_context()
+
+
+def close_tcgcsv_conn():
+    conn = getattr(tcgcsv_local, "conn", None)
+    tcgcsv_local.conn = None
+    if conn is not None:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def download_tcgcsv(url):
+    global tcgcsv_ready
+    parts = urlsplit(url)
+    target = parts.path + (f"?{parts.query}" if parts.query else "")
+    headers = {**HEADERS, "Connection": "keep-alive"}
+    for attempt in range(4):
+        reused = getattr(tcgcsv_local, "conn", None) is not None
+        try:
+            with tcgcsv_lock:
+                while (wait := tcgcsv_ready - time.monotonic()) > 0:
+                    time.sleep(wait)
+                delay = 0.1
+                try:
+                    conn = getattr(tcgcsv_local, "conn", None)
+                    if conn is None:
+                        conn = http.client.HTTPSConnection("tcgcsv.com", timeout=45, context=ssl_context)
+                        tcgcsv_local.conn = conn
+                    conn.request("GET", target, headers=headers)
+                    response = conn.getresponse()
+                    status = response.status
+                    reason = response.reason
+                    resp_headers = response.headers
+                    if status == 429 or resp_headers.get("Retry-After"):
+                        delay = throttle_delay(resp_headers.get("Retry-After"))
+                finally:
+                    tcgcsv_ready = time.monotonic() + delay
+            body = response.read()
+            if resp_headers.get("Connection", "").lower() == "close":
+                close_tcgcsv_conn()
+            if 200 <= status < 300:
+                if resp_headers.get("Content-Encoding") == "gzip":
+                    return gzip.decompress(body)
+                return body
+            raise HTTPError(url, status, reason, resp_headers, None)
+        except (OSError, HTTPException) as exc:
+            close_tcgcsv_conn()
+            if isinstance(exc, HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504):
+                raise
+            # A stale keep-alive socket can EOF on reuse; retry immediately once.
+            if reused and not isinstance(exc, HTTPError):
+                continue
+            if attempt == 3:
+                raise
+            time.sleep(2 ** attempt)
 
 
 def open_request(request):
@@ -71,10 +136,13 @@ def open_request(request):
             tcgcsv_ready = time.monotonic() + delay
 
 
-def download(url):
+def download(url, extra_headers=None):
+    if extra_headers is None and urlsplit(url).hostname == "tcgcsv.com":
+        return download_tcgcsv(url)
+    headers = HEADERS if extra_headers is None else {**HEADERS, **extra_headers}
     for attempt in range(4):
         try:
-            with open_request(Request(url, headers=HEADERS)) as response:
+            with open_request(Request(url, headers=headers)) as response:
                 body = response.read()
                 if response.headers.get("Content-Encoding") == "gzip":
                     return gzip.decompress(body)
@@ -381,9 +449,9 @@ def price_data(card, usd, eur):
     return aggregates | prices | products
 
 
-def build_cards(catalog, repo, usd, eur):
+def load_tcgdex_cards(catalog, repo):
     paths = remote_paths(repo)
-    cards, skipped = {}, Counter()
+    matched, skipped = {}, Counter()
     for card_id, row in catalog["cards"].items():
         if row[2] not in catalog["sets"]:
             raise ValueError(f"Unknown catalog set for {card_id}")
@@ -397,6 +465,18 @@ def build_cards(catalog, repo, usd, eur):
         if not isinstance(english, str) or not english or name_key(english) != name_key(row[0]):
             skipped["name mismatch"] += 1
             continue
+        matched[card_id] = {
+            "name": {"en": english},
+            "thirdParty": card.get("thirdParty"),
+            "variants": card.get("variants"),
+        }
+    return matched, skipped
+
+
+def price_matched_cards(matched, skipped_base, usd, eur):
+    cards = {}
+    skipped = Counter(skipped_base)
+    for card_id, card in matched.items():
         prices = price_data(card, usd, eur)
         if prices:
             cards[card_id] = prices
@@ -404,6 +484,11 @@ def build_cards(catalog, repo, usd, eur):
             skipped["no quote"] += 1
     print("Withheld:", dict(skipped))
     return cards
+
+
+def build_cards(catalog, repo, usd, eur):
+    matched, skipped = load_tcgdex_cards(catalog, repo)
+    return price_matched_cards(matched, skipped, usd, eur)
 
 
 # Mirror viewer.js validPriceData. A bad entry invalidates the whole download.
@@ -511,28 +596,84 @@ def source_time(value):
     return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
 
 
-def sync(args, repo):
-    catalog = json.loads(args.catalog.read_bytes())
+def remote_head(url=DATABASE):
+    out = subprocess.check_output(["git", "ls-remote", url, "HEAD"], text=True, timeout=30).strip()
+    commit = out.split()[0] if out else ""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError(f"Invalid remote HEAD for {url}: {out!r}")
+    return commit
+
+
+def probe_cardmarket_created_at():
+    """Read createdAt from the first 256 bytes via HTTP Range, falling back to full download."""
+    try:
+        req = Request(GUIDE, headers={"User-Agent": USER_AGENT, "Range": "bytes=0-255"})
+        with open_request(req) as response:
+            prefix = response.read(512)
+            if response.headers.get("Content-Encoding") == "gzip":
+                prefix = gzip.decompress(prefix)
+            match = CREATED_AT_RE.search(prefix)
+            if match and response.status == 206:
+                return match.group(1).decode("ascii"), None
+            if response.status == 200:
+                full = prefix + response.read()
+                guide = json.loads(full)
+                return guide["createdAt"], guide
+    except (OSError, HTTPException, UnicodeDecodeError, ValueError, KeyError):
+        pass
+    guide = json.loads(download(GUIDE))
+    return guide["createdAt"], guide
+
+
+def cache_token(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
+def read_gzip_json(path):
+    if not path or not path.is_file():
+        return None
+    try:
+        return json.loads(gzip.decompress(path.read_bytes()))
+    except (OSError, EOFError, ValueError):
+        return None
+
+
+def write_gzip_json(path, payload):
+    if not path:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    compressed = gzip.compress(json.dumps(payload, separators=(",", ":")).encode("utf-8"), compresslevel=6, mtime=0)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(compressed)
+        temp_path = Path(tmp.name)
+    temp_path.replace(path)
+
+
+def inspect_upstream(args, repo=None):
+    catalog_bytes = args.catalog.read_bytes()
+    catalog = json.loads(catalog_bytes)
     if catalog.get("priceScale") != 100 or catalog.get("priceKeys") != PRICE_KEYS:
         raise ValueError("Unsupported catalog price encoding")
-    commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    commit = (subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+              if repo is not None else remote_head())
     updated = download("https://tcgcsv.com/last-updated.txt").decode().strip()
-    guide = json.loads(download(GUIDE))
-    sources = {"tcgcsvUpdated": updated, "cardmarketCreatedAt": guide["createdAt"], "tcgdexCommit": commit}
+    eur_created, preloaded_guide = probe_cardmarket_created_at()
+    sources = {"tcgcsvUpdated": updated, "cardmarketCreatedAt": eur_created, "tcgdexCommit": commit}
     snapshot = {
         "schemaVersion": 1,
         "contentVersion": catalog["contentVersion"],
         "updated": {"USD": date.fromisoformat(updated[:10]).isoformat(),
-                    "EUR": source_time(guide["createdAt"]).astimezone(timezone.utc).date().isoformat()},
+                    "EUR": source_time(eur_created).astimezone(timezone.utc).date().isoformat()},
         "sources": sources,
     }
     print("Sources:", sources, flush=True)
     previous = previous_snapshot(args.previous_prices)
+    identical = False
     if previous is not None:
         # Always validate the envelope and records, even when a malformed
         # date would make unchanged inputs look like a deferred refresh.
         identical = all(previous.get(k) == v for k, v in snapshot.items())
-        verify_snapshot(previous, args.min_cards if identical or args.force else 0)
+        verify_snapshot(previous, args.min_cards if identical or getattr(args, "force", False) else 0)
     for key in ("tcgcsvUpdated", "cardmarketCreatedAt"):
         current = source_time(sources[key])
         if not previous:
@@ -540,16 +681,74 @@ def sync(args, repo):
         published = source_time(previous["sources"].get(key))
         if current < published:
             raise ValueError(f"Regressed {key}: {sources[key]} predates {previous['sources'][key]}")
-    if previous is not None and identical and not args.refetch_usd:
-        print("All four inputs unchanged. No output written.")
-        return
+    catalog_hash = hashlib.sha256(catalog_bytes).hexdigest()[:16]
+    return catalog, catalog_hash, snapshot, previous, identical, preloaded_guide
 
-    eur = {row["idProduct"]: row for row in guide["priceGuides"]}
-    usd = usd_index()
+
+def sync(args, repo=None):
+    catalog, catalog_hash, snapshot, previous, identical, preloaded_guide = inspect_upstream(args, repo)
+    refetch_usd = getattr(args, "refetch_usd", False)
+    rebuild = getattr(args, "rebuild", False)
+    if previous is not None and identical and not refetch_usd and not rebuild:
+        print("All four inputs unchanged. No output written.")
+        return False
+
+    cache_dir = getattr(args, "cache_dir", None)
+    sources = snapshot["sources"]
+    eur_cache = cache_dir / f"eur-{cache_token(sources['cardmarketCreatedAt'])}.json.gz" if cache_dir else None
+    usd_cache = cache_dir / f"usd-{cache_token(sources['tcgcsvUpdated'])}.json.gz" if cache_dir else None
+    tcgdex_cache = (cache_dir / f"tcgdex-{sources['tcgdexCommit'][:12]}-{catalog_hash}.json.gz"
+                    if cache_dir and repo is None else None)
+
+    cached_eur = read_gzip_json(eur_cache)
+    if isinstance(cached_eur, dict) and cached_eur:
+        eur = {int(k): v for k, v in cached_eur.items()}
+        print(f"Restored {len(eur):,} Cardmarket products from cache", flush=True)
+    else:
+        guide = preloaded_guide if preloaded_guide is not None else json.loads(download(GUIDE))
+        if guide.get("createdAt") != sources["cardmarketCreatedAt"]:
+            sources["cardmarketCreatedAt"] = guide["createdAt"]
+            snapshot["updated"]["EUR"] = (
+                source_time(guide["createdAt"]).astimezone(timezone.utc).date().isoformat()
+            )
+        eur = {row["idProduct"]: row for row in guide["priceGuides"]}
+        write_gzip_json(eur_cache, eur)
+
+    cached_usd = None if refetch_usd else read_gzip_json(usd_cache)
+    if isinstance(cached_usd, dict) and cached_usd:
+        usd = {int(k): v for k, v in cached_usd.items()}
+        print(f"Restored {len(usd):,} TCGplayer products from cache", flush=True)
+    else:
+        usd = usd_index()
+        write_gzip_json(usd_cache, usd)
+
     if not eur or not usd:
         raise ValueError("Missing price guide")
     print(f"Loaded {len(usd):,} TCGplayer and {len(eur):,} Cardmarket products", flush=True)
-    snapshot["cards"] = build_cards(catalog, repo, usd, eur)
+
+    cached_tcgdex = read_gzip_json(tcgdex_cache)
+    if (isinstance(cached_tcgdex, dict)
+            and isinstance(cached_tcgdex.get("matched"), dict)
+            and isinstance(cached_tcgdex.get("skipped"), dict)
+            and cached_tcgdex["matched"]):
+        print(f"Restored {len(cached_tcgdex['matched']):,} parsed TCGdex cards from cache", flush=True)
+        snapshot["cards"] = price_matched_cards(
+            cached_tcgdex["matched"], cached_tcgdex["skipped"], usd, eur
+        )
+    elif repo is not None:
+        snapshot["cards"] = build_cards(catalog, repo, usd, eur)
+    else:
+        with tempfile.TemporaryDirectory(prefix="miror-prices-") as temp:
+            cloned = Path(temp) / "cards-database"
+            subprocess.run(["git", "clone", "--depth=1", DATABASE, str(cloned)], check=True)
+            head = subprocess.check_output(["git", "-C", str(cloned), "rev-parse", "HEAD"], text=True).strip()
+            sources["tcgdexCommit"] = head
+            matched, skipped = load_tcgdex_cards(catalog, cloned)
+            if cache_dir:
+                actual_cache = cache_dir / f"tcgdex-{head[:12]}-{catalog_hash}.json.gz"
+                write_gzip_json(actual_cache, {"matched": matched, "skipped": dict(skipped)})
+            snapshot["cards"] = price_matched_cards(matched, skipped, usd, eur)
+
     raw = json.dumps(snapshot, separators=(",", ":"), allow_nan=False).encode()
     verify_snapshot(json.loads(raw), args.min_cards)
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -559,6 +758,7 @@ def sync(args, repo):
         pending.replace(args.output)
     compressed = gzip.compress(raw, compresslevel=9, mtime=0)
     print(f"{len(snapshot['cards']):,} cards, {len(raw):,} bytes, {len(compressed):,} bytes gzip -9")
+    return True
 
 
 def main():
@@ -567,17 +767,29 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("prices.json"))
     parser.add_argument("--previous-prices", help="Published snapshot URL or local file")
     parser.add_argument("--tcgdex-repo", type=Path, help="Reuse a local cards-database checkout")
+    parser.add_argument("--cache-dir", type=Path, help="Optional directory for per-source gzipped caches")
+    parser.add_argument("--preflight-output", type=Path, help="Write GitHub Actions preflight key=value outputs and exit if unchanged")
     parser.add_argument("--min-cards", type=int, default=MIN_CARDS)
     parser.add_argument("--force", action="store_true", help="Check prior coverage even on deferred builds")
+    parser.add_argument("--rebuild", action="store_true", help="Rebuild snapshot even if source stamps match, while reusing caches")
     parser.add_argument("--refetch-usd", action="store_true", help="Explicitly pull USD even if TCGCSV is unchanged")
     args = parser.parse_args()
-    if args.tcgdex_repo:
-        sync(args, args.tcgdex_repo)
-    else:
-        with tempfile.TemporaryDirectory(prefix="miror-prices-") as temp:
-            repo = Path(temp) / "cards-database"
-            subprocess.run(["git", "clone", "--depth=1", DATABASE, str(repo)], check=True)
-            sync(args, repo)
+    if args.preflight_output is not None:
+        _, catalog_hash, snapshot, previous, identical, _ = inspect_upstream(args, args.tcgdex_repo)
+        changed = previous is None or not identical or args.refetch_usd or args.rebuild
+        sources = snapshot["sources"]
+        lines = [
+            f"changed={'true' if changed else 'false'}",
+            f"usd_key=usd-{cache_token(sources['tcgcsvUpdated'])}",
+            f"eur_key=eur-{cache_token(sources['cardmarketCreatedAt'])}",
+            f"tcgdex_key=tcgdex-{sources['tcgdexCommit'][:12]}-{catalog_hash}",
+        ]
+        with args.preflight_output.open("a", encoding="utf-8") as out:
+            out.write("\n".join(lines) + "\n")
+        if not changed:
+            print("All four inputs unchanged. Preflight exited early.")
+        return
+    sync(args, args.tcgdex_repo)
 
 
 if __name__ == "__main__":
