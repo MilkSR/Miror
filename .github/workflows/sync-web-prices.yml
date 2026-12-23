@@ -2,9 +2,15 @@ name: Sync web prices
 
 on:
   schedule:
-    # Staggered off-peak prime/odd minutes every 30 min to dodge GitHub :00/:15/:30/:45 cron queues.
-    # Unchanged ticks do a <1 KB preflight and exit in ~3s without cloning cards-database or hitting TCGCSV groups.
-    - cron: '13,43 * * * *'
+    # Burst right after TCGCSV's daily ~20:05 UTC USD publish (with fast retries if queued/dropped)
+    - cron: '7,17,27,37,47 20 * * *'
+    - cron: '13,43 21 * * *'
+    # Burst right after Cardmarket's daily ~00:41-01:44 UTC EUR publish (covers summer CEST & winter CET)
+    - cron: '47,57 0 * * *'
+    - cron: '7,17,47,57 1 * * *'
+    - cron: '7,17 2 * * *'
+    # Off-peak hourly check for late upstream drops and tcgdex/cards-database product-ID fixes
+    - cron: '23 3-19,22-23 * * *'
   push:
     branches: [main]
     paths:

@@ -418,7 +418,7 @@
 
     // A partial refresh supplying only another printing does not invalidate
     // the shared catalog price for the requested printing.
-    if (!first && !matched && same.length && prices.baseline && !prices.baseline.products[currency].length && !prices.daily) {
+    if (!first && !matched && same.length && prices.baseline && !prices.baseline.products[currency].length && !prices.daily && !coversMarket(prices.fresh, currency)) {
       const shared = fieldQuote(prices.baseline,'p',currency) ||
         (currency === 'EUR' && aggregateEstimate([prices.baseline],currency,false,printing,[]))
       if (shared) return asPrinting(shared)
@@ -888,18 +888,64 @@
 
   const transientStatus = status => status === 408 || status === 429 || status >= 500
 
-  async function fetchPriceSnapshot(url, attempts) {
+  const PRICE_CACHE = 'miror-prices-v1'
+  let lastPriceCheckAt = 0
+  let priceRefreshInFlight = null
+
+  function snapshotEqual(a, b) {
+    if (!a || !b) return false
+    if (a.contentVersion !== b.contentVersion || a.updated.USD !== b.updated.USD || a.updated.EUR !== b.updated.EUR) {
+      return false
+    }
+    if (a.sources && b.sources) {
+      return a.sources.tcgcsvUpdated === b.sources.tcgcsvUpdated &&
+        a.sources.cardmarketCreatedAt === b.sources.cardmarketCreatedAt &&
+        a.sources.tcgdexCommit === b.sources.tcgdexCommit
+    }
+    return true
+  }
+
+  function isFresherOrEqual(next, current) {
+    return !current || (next.updated.USD >= current.updated.USD && next.updated.EUR >= current.updated.EUR)
+  }
+
+  async function readCachedPriceSnapshot(url) {
+    if (typeof caches === 'undefined') return null
+    try {
+      const cache = await caches.open(PRICE_CACHE)
+      const hit = await cache.match(url)
+      if (!hit) return null
+      const cached = await hit.json()
+      return validPriceSnapshot(cached) ? cached : null
+    } catch {
+      return null
+    }
+  }
+
+  function writeCachedPriceSnapshot(url, response) {
+    if (typeof caches === 'undefined' || !response) return
+    try {
+      caches.open(PRICE_CACHE).then(cache => cache.put(url, response)).catch(() => {})
+    } catch { /* Cache API can be unavailable in private browsing. */ }
+  }
+
+  async function fetchPriceSnapshot(url, attempts, cacheResult = false) {
     for (let attempt = 0; attempt < attempts; attempt++) {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 15000)
       try {
+        // Keep this CORS-simple (no manual If-None-Match); the browser HTTP
+        // cache revalidates natively without triggering a 403 OPTIONS preflight.
         const response = await fetch(url, {signal:controller.signal, cache:'no-cache', credentials:'omit'})
         if (!response.ok) {
           if (transientStatus(response.status)) continue
           break
         }
+        const clone = cacheResult ? response.clone() : null
         const next = await response.json()
-        return validPriceSnapshot(next) ? next : null
+        if (!validPriceSnapshot(next)) return null
+        if (clone) writeCachedPriceSnapshot(url, clone)
+        return next
       } catch (error) {
         if (error instanceof SyntaxError) break
       } finally {
@@ -927,17 +973,49 @@
     if (priceSnapshot) scheduleCompaction(currentView)
   }
 
+  function refreshPriceSnapshot() {
+    const primary = sources.pricesUpgrade || pricesURL
+    if (!primary) return Promise.resolve(null)
+    if (priceRefreshInFlight) return priceRefreshInFlight
+    priceRefreshInFlight = (async () => {
+      const next = await fetchPriceSnapshot(primary, 2, true)
+      lastPriceCheckAt = Date.now()
+      if (next && (!priceSnapshot || (!snapshotEqual(next, priceSnapshot) && isFresherOrEqual(next, priceSnapshot)))) {
+        applyPriceSnapshot(next)
+      }
+      return next
+    })().finally(() => {
+      priceRefreshInFlight = null
+    })
+    return priceRefreshInFlight
+  }
+
   async function loadPriceSnapshot() {
-    if (!pricesURL) return
-    const local = await fetchPriceSnapshot(pricesURL, 1)
-    // Only the same-origin request gates recovery. The optional daily
-    // upgrade may be slow or unreachable on filtered networks.
-    snapshotPending = false
-    applyPriceSnapshot(local)
-    if (!sources.pricesUpgrade) return
-    const next = await fetchPriceSnapshot(sources.pricesUpgrade, 2)
-    if (next && (!local || (next.updated.USD >= local.updated.USD && next.updated.EUR >= local.updated.EUR))) {
-      applyPriceSnapshot(next)
+    const primary = sources.pricesUpgrade || pricesURL
+    const fallback = sources.pricesUpgrade ? pricesURL : null
+    if (!primary) return
+    const cached = await readCachedPriceSnapshot(primary)
+    if (cached) {
+      snapshotPending = false
+      applyPriceSnapshot(cached)
+    }
+    const next = await fetchPriceSnapshot(primary, 2, true)
+    lastPriceCheckAt = Date.now()
+    if (next) {
+      snapshotPending = false
+      if (!priceSnapshot || (!snapshotEqual(next, priceSnapshot) && isFresherOrEqual(next, priceSnapshot))) {
+        applyPriceSnapshot(next)
+      }
+      return
+    }
+    if (fallback) {
+      const local = await fetchPriceSnapshot(fallback, 1, false)
+      snapshotPending = false
+      if (local && isFresherOrEqual(local, priceSnapshot)) applyPriceSnapshot(local)
+      else if (!priceSnapshot) applyPriceSnapshot(null)
+    } else {
+      snapshotPending = false
+      if (!priceSnapshot) applyPriceSnapshot(null)
     }
   }
 
@@ -1680,6 +1758,12 @@
     const daily = dailyMarket(row.card,currency)
     if (!daily) return priceQuote(row, merged || prices, currency)
     const quote = priceQuote(row, daily, currency)
+    const liveDate = livePrices?.updated?.[currency]
+    const dailyDate = daily.fresh?.updated?.[currency]
+    if (livePrices && liveDate && (!dailyDate || liveDate > dailyDate)) {
+      const newer = priceQuote(row, livePrices, currency)
+      if (newer && (!quote || !newer.estimate || quote.estimate)) return newer
+    }
     if (livePrices && (!quote || quote.estimate)) {
       const live = liveFallback(row, currency, daily)
       if (live && (!quote || !live.estimate)) return live
@@ -2690,6 +2774,16 @@
     window.addEventListener('hashchange',navigate)
     catalog().catch(() => {})
     loadPriceSnapshot()
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return
+      const elapsed = Date.now() - lastPriceCheckAt
+      const today = new Date().toISOString().slice(0, 10)
+      const behind = priceSnapshot &&
+        (priceSnapshot.updated.USD < today || priceSnapshot.updated.EUR < today)
+      if (elapsed >= 30 * 60 * 1000 || (behind && elapsed >= 5 * 60 * 1000)) {
+        refreshPriceSnapshot()
+      }
+    })
     window.addEventListener('resize',dots,{passive:true})
   }
   initialize()
