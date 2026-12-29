@@ -3,7 +3,8 @@
   const SAMPLE = 'Miror:ѠⱅͽዬկճᒂღⳛⴇቂⳎΐᛎዑጤᘆᒔⲡᔪⴶⴹቺύᗯᑳቴᐊሗႵⴾᖘጩᎨիΓⲌᑷⰩᐊӿᘾէήᗓⲣᓹᑠⰒцᒶᕮᏈኇᕀᐏᕴώⳗԮሀϨⰜᔆԃ'
   const languages = new Map([
     ['en','English'], ['fr','French'], ['es','Spanish'], ['de','German'],
-    ['it','Italian'], ['pt-br','Portuguese (Brazil)']
+    ['it','Italian'], ['pt-br','Portuguese (Brazil)'], ['ja','Japanese'], ['ko','Korean'],
+    ['zhs','Chinese (Simplified)'], ['zht','Chinese (Traditional)']
   ])
   const classic = ('2_A 4_A 15_A1 73_A 8_A 15_A2 15_A3 24_A 20_A 66_A 9_A 86_A 88_A ' +
     '93_A 17_A 15_A4 109_A 145_A 107_A 113_A 114_A 54_A 97_A 76_A 60_A').split(' ')
@@ -897,6 +898,7 @@
     if (a.contentVersion !== b.contentVersion || a.updated.USD !== b.updated.USD || a.updated.EUR !== b.updated.EUR) {
       return false
     }
+    if (a.fx?.updated !== b.fx?.updated) return false
     if (a.sources && b.sources) {
       return a.sources.tcgcsvUpdated === b.sources.tcgcsvUpdated &&
         a.sources.cardmarketCreatedAt === b.sources.cardmarketCreatedAt &&
@@ -930,6 +932,22 @@
   }
 
   async function fetchPriceSnapshot(url, attempts, cacheResult = false) {
+    const delivery = globalThis.MirorDualOrigin
+    if (cacheResult && delivery) {
+      let snapshot
+      const result = await delivery.fetchJsonWithFallback([
+        ...delivery.buildPricesV2Urls(), delivery.buildPriceUrls()[0], url
+      ], {
+        validate(data) {
+          snapshot = MirorCurrency.viewerSnapshot(data, priceSnapshot)
+          return validPriceSnapshot(snapshot) && isFresherOrEqual(snapshot, priceSnapshot)
+        }
+      })
+      if (!result) return null
+      // Cache just this viewer's rows and FX, using the existing offline key across upgrades.
+      if (typeof caches !== 'undefined') writeCachedPriceSnapshot(url, new Response(JSON.stringify(snapshot)))
+      return snapshot
+    }
     for (let attempt = 0; attempt < attempts; attempt++) {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 15000)
@@ -942,7 +960,7 @@
           break
         }
         const clone = cacheResult ? response.clone() : null
-        const next = await response.json()
+        const next = MirorCurrency.viewerSnapshot(await response.json(), priceSnapshot)
         if (!validPriceSnapshot(next)) return null
         if (clone) writeCachedPriceSnapshot(url, clone)
         return next
@@ -966,6 +984,7 @@
       }
     }
     priceSnapshot = snapshot && {...snapshot, omitted}
+    updateMarketHint()
     evidenceVersion++
     if (!currentView) return
     if (priceSnapshot) for (const card of currentView.identities.values()) mergeCardPrices(card)
@@ -1344,12 +1363,23 @@
   let rows = [], visible = [], groups = [], pages = []
   let filter = 0, currency = 'USD', selected = null
   let toastTimeout, installTimeout
-  const money = {
-    USD:new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}),
-    EUR:new Intl.NumberFormat('en-US',{style:'currency',currency:'EUR'})
+  const display = $('displayCurrency')
+  for (const iso of MirorCurrency.currencies) display.add(new Option(iso, iso))
+  try {
+    const saved = localStorage.getItem('miror.displayCurrency')
+    if (MirorCurrency.currencies.includes(saved)) display.value = saved
+    if (localStorage.getItem('miror.market') === 'EUR') currency = 'EUR'
+  } catch { /* Storage may be unavailable. */ }
+  const money = value => MirorCurrency.format(value, currency, display.value, priceSnapshot?.fx)
+  function updateMarketHint() {
+    $('usd').setAttribute('aria-pressed',String(currency === 'USD'))
+    $('eur').setAttribute('aria-pressed',String(currency === 'EUR'))
+    const day = priceSnapshot?.fx?.updated
+    $('marketHint').textContent = source() + ' (' + currency + ')' +
+      (display.value === 'auto' || currency === display.value ? '' : day ? ' · ECB ' + day : ' · Bundled rates')
   }
   const pendingPrice = row => row.price == null && snapshotPending
-  const formatPrice = (row, quantity = 1) => row.price != null ? money[currency].format(row.price * quantity) :
+  const formatPrice = (row, quantity = 1) => row.price != null ? money(row.price * quantity) :
     pendingPrice(row) ? 'Loading…' : 'Unpriced'
   const source = () => currency === 'USD' ? 'TCGplayer' : 'Cardmarket'
   const small = matchMedia('(max-width: 739px)')
@@ -2049,7 +2079,7 @@
     const estimate = priced.reduce((sum,row) => sum + row.price * row.quantity,0)
     const pending = total(visible.filter(pendingPrice))
     const unpriced = total(visible) - total(priced) - pending
-    const amount = priced.length ? money[currency].format(estimate) : pending ? 'Loading…' : 'Unavailable'
+    const amount = priced.length ? money(estimate) : pending ? 'Loading…' : 'Unavailable'
     const status = (pending ? ' · ' + pending + ' loading' : '') + (unpriced ? ' · ' + unpriced + ' unpriced' : '')
     $('value').replaceChildren(element('span','','Est. Value: ' + amount),element('small','',source() + status))
     $('valueBar').hidden = !visible.length
@@ -2125,7 +2155,8 @@
     const date = priceDate(row)
     const status = detail.querySelector('.quoteStatus')
     status.hidden = !row.quote
-    status.textContent = [priceSource(row), date && 'Updated ' + date].filter(Boolean).join(' · ')
+    status.textContent = [priceSource(row), date && 'Updated ' + date,
+      row.price != null && row.lang !== 'en' && row.lang !== 'ja' && 'English market reference'].filter(Boolean).join(' · ')
     if (row.quote?.estimate) status.append(element('span','estimate',' · ' + row.quote.estimate))
   }
 
@@ -2350,11 +2381,17 @@
   Array.from($('filters').children).forEach((button,i) => {
     button.onclick = () => { filter = i; collapsed.clear(); refresh() }
   })
+  updateMarketHint()
+  display.onchange = () => {
+    try { localStorage.setItem('miror.displayCurrency', display.value) } catch {}
+    updateMarketHint()
+    refresh()
+  }
   for (const option of ['USD','EUR']) {
     $(option.toLowerCase()).onclick = () => {
       currency = option
-      $('usd').setAttribute('aria-pressed',String(currency === 'USD'))
-      $('eur').setAttribute('aria-pressed',String(currency === 'EUR'))
+      try { localStorage.setItem('miror.market', currency) } catch {}
+      updateMarketHint()
       refresh()
     }
   }
