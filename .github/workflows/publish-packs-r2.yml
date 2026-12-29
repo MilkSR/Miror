@@ -1,0 +1,101 @@
+# Mirror destination in `MilkSR/Miror`: `.github/workflows/publish-packs-r2.yml`
+# Publishes verified `#miror-sig-v2` 1.0 game packs (`pokemon-v15+`, `mtg-v1+`, ...) and
+# `packs-manifest.json` to Cloudflare R2 (primary `$0`-egress CDN) AND GitHub Releases / `web-prices`
+# (automatic fallback), strictly passing `--latest=false` so `0.17.x` `/releases/latest` stays untouched.
+name: Publish 1.0 Game Packs to R2 and GitHub Fallback
+
+on:
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: Comma-separated signed 1.0 pack release tags on GitHub Releases (e.g. pokemon-v15,mtg-v1)
+        required: true
+        type: string
+      r2_primary_base_url:
+        description: Public Cloudflare R2 CDN base URL
+        required: false
+        default: https://cdn.miror.dog
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: miror-web-prices
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install cryptography for `#miror-sig-v2` ECDSA P-256 verification
+        run: pip install cryptography
+
+      - name: Download, verify `#miror-sig-v2`, build `.gz` transport & `packs-manifest.json`
+        env:
+          TAGS_CSV: ${{ inputs.tags }}
+          PRIMARY_URL: ${{ inputs.r2_primary_base_url }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/pack-publish"
+          mkdir -p "$work/releases" "$work/staging"
+          pack_args=()
+          IFS=',' read -ra TAG_ARRAY <<< "$TAGS_CSV"
+          for raw_tag in "${TAG_ARRAY[@]}"; do
+            tag="${raw_tag//[[:space:]]/}"
+            if [[ ! "$tag" =~ ^[a-z0-9]+(-[a-z0-9]+)*-v[1-9][0-9]*$ || "$tag" == content-v* ]]; then
+              echo "::error::Invalid or legacy pack tag" >&2
+              exit 1
+            fi
+            mkdir -p "$work/releases/$tag"
+            gh release download "$tag" \
+              --pattern 'cards.db' \
+              --pattern 'master_index_v3.bin' \
+              --pattern 'master_index_v3_ids.txt' \
+              --dir "$work/releases/$tag"
+            pack_args+=(--pack-release "$work/releases/$tag")
+          done
+
+          python3 .github/scripts/build_packs_manifest.py \
+            "${pack_args[@]}" \
+            --output "$work/packs-manifest.json" \
+            --staging-root "$work/staging" \
+            --primary-base-url "$PRIMARY_URL" \
+            --copy-raw-to-staging
+
+          python3 - "$work/packs-manifest.json" "$work/releases" <<'PY'
+          import json, pathlib, sys
+          entries = json.loads(pathlib.Path(sys.argv[1]).read_text())["packs"]
+          if {p["tag"] for p in entries.values()} != {d.name for d in pathlib.Path(sys.argv[2]).iterdir()}:
+              raise SystemExit("Signed tags differ from requested release tags")
+          PY
+
+      - name: Reverify signed bytes and publish immutable objects before both directories
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET_NAME || 'miror-cdn' }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/pack-publish"
+          python3 .github/scripts/publish_r2_and_github.py \
+            --manifest "$work/packs-manifest.json" \
+            --staging-root "$work/staging" \
+            --r2-bucket "$R2_BUCKET" \
+            --r2-endpoint-url "$R2_ENDPOINT_URL" \
+            --github-repo "$GITHUB_REPOSITORY"

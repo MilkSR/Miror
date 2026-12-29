@@ -1,15 +1,29 @@
+# Mirror destination in `MilkSR/Miror`: `.github/workflows/sync-web-prices.yml`
+# (scripts: `.github/scripts/sync_web_prices.py`, `sync_web_catalog.py`, `build_mtg_daily_prices.py`).
+#
+# One verified run publishes, atomically per origin:
+#   * `prices.json`     -- frozen schema 1 Pokemon feed for every 0.17.x app and the miror.dog/s viewer
+#   * `prices-v2.json`  -- 1.0 multi-game feed (Pokemon + Magic, per-card `d7` 7-day deltas, `sources`,
+#                          `games`, `d7Window`, `fx` slot)
+#   * `history/`        -- compact per-game/per-market daily basis files that feed the next `d7`
+# to Cloudflare R2 (`s3://$R2_BUCKET/prices/...`, primary $0-egress CDN) and to the GitHub `web-prices`
+# branch (one orphan commit carrying every file, preserving `packs-manifest.json`).
+#
+# Triggers: the Cloudflare `miror-price-watcher` Worker (`cloudflare/price-watcher/`, #26) dispatches
+# this workflow within ~5 minutes of an upstream drop. `on: schedule:` below is intentionally kept as
+# the automatic fallback if the Worker ever stops running.
 name: Sync web prices
 
 on:
   schedule:
-    # Burst right after TCGCSV's daily ~20:05 UTC USD publish (with fast retries if queued/dropped)
-    - cron: '7,17,27,37,47 20 * * *'
-    - cron: '13,43 21 * * *'
-    # Burst right after Cardmarket's daily ~00:41-01:44 UTC EUR publish (covers summer CEST & winter CET)
-    - cron: '47,57 0 * * *'
-    - cron: '7,17,47,57 1 * * *'
-    - cron: '7,17 2 * * *'
-    # Off-peak hourly check for late upstream drops and tcgdex/cards-database product-ID fixes
+    # TCGCSV USD drops ~20:05-20:06 UTC.
+    - cron: '8,13,18,28,43 20 * * *'
+    - cron: '13 21 * * *'
+    # Cardmarket EUR drops ~00:41-00:44 UTC (summer CEST) / ~01:41-01:44 UTC (winter CET).
+    - cron: '46,51,56 0 * * *'
+    - cron: '6,21,46,51,56 1 * * *'
+    - cron: '6,21 2 * * *'
+    # Off-peak hourly check for late upstream drops and tcgdex/cards-database product-ID fixes.
     - cron: '23 3-19,22-23 * * *'
   push:
     branches: [main]
@@ -17,6 +31,7 @@ on:
       - docs/s/catalog.json
       - .github/scripts/sync_web_catalog.py
       - .github/scripts/sync_web_prices.py
+      - .github/scripts/build_mtg_daily_prices.py
       - .github/workflows/sync-web-prices.yml
   workflow_dispatch:
     inputs:
@@ -27,6 +42,11 @@ on:
         default: false
       refetch_usd:
         description: Explicitly refetch unchanged TCGCSV prices and rebuild
+        type: boolean
+        required: false
+        default: false
+      rebuild:
+        description: Rebuild both feeds even if every upstream timestamp is unchanged
         type: boolean
         required: false
         default: false
@@ -41,7 +61,9 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    env:
+      R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL || 'https://cdn.miror.dog' }}
     steps:
       - name: Sparse-checkout catalog and price scripts
         run: |
@@ -51,82 +73,205 @@ jobs:
           git sparse-checkout init --no-cone
           git sparse-checkout set /docs/s/catalog.json '/.github/scripts/**'
           git checkout
-      - name: Lightweight upstream preflight (<1 KB)
-        id: preflight
-        env:
-          FORCE: ${{ inputs.force }}
-          REFETCH_USD: ${{ inputs.refetch_usd }}
+
+      - name: Restore the published web-prices state
+        id: state
         run: |
           set -euo pipefail
-          args=(--preflight-output "$GITHUB_OUTPUT")
-          ref=refs/heads/web-prices
-          head=$(git ls-remote --refs origin "$ref")
+          state="$RUNNER_TEMP/published"
+          mkdir -p "$state/history"
+          head=$(git ls-remote --refs origin refs/heads/web-prices)
           expected=${head%%[[:space:]]*}
           if [[ -n "$expected" ]]; then
             git fetch --no-tags --depth=1 origin "$expected"
-            git show "$expected:prices.json" > "$RUNNER_TEMP/previous-prices.json"
-            args+=(--previous-prices "$RUNNER_TEMP/previous-prices.json")
+            for name in prices.json prices-v2.json packs-manifest.json; do
+              if git cat-file -e "$expected:$name" 2>/dev/null; then
+                git show "$expected:$name" > "$state/$name"
+              fi
+            done
+            if git cat-file -e "$expected:history" 2>/dev/null; then
+              git archive "$expected" history | tar -x -C "$state"
+            fi
           fi
           echo "expected=$expected" >> "$GITHUB_OUTPUT"
+          echo "dir=$state" >> "$GITHUB_OUTPUT"
+          ls -la "$state" "$state/history"
+
+      - name: Lightweight upstream preflight (<1 KB per source)
+        id: preflight
+        env:
+          STATE: ${{ steps.state.outputs.dir }}
+          FORCE: ${{ inputs.force }}
+          REFETCH_USD: ${{ inputs.refetch_usd }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          set -euo pipefail
+          args=(--preflight-output "$GITHUB_OUTPUT")
+          for pair in "previous-prices:prices.json" "previous-prices-v2:prices-v2.json" "packs-manifest:packs-manifest.json"; do
+            if [[ -f "$STATE/${pair#*:}" ]]; then args+=("--${pair%%:*}" "$STATE/${pair#*:}"); fi
+          done
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
           if [[ "$REFETCH_USD" == true ]]; then args+=(--refetch-usd); fi
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then args+=(--rebuild); fi
+          if [[ "$REBUILD" == true || "$GITHUB_EVENT_NAME" == push ]]; then args+=(--rebuild); fi
           python3 -B .github/scripts/sync_web_prices.py "${args[@]}"
+
       - name: Cache parsed TCGdex card metadata
         if: steps.preflight.outputs.changed == 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.tcgdex_key }}.json.gz
           key: web-prices-${{ steps.preflight.outputs.tcgdex_key }}
-      - name: Cache TCGplayer USD index
+
+      - name: Cache Pokemon TCGplayer USD index
         if: steps.preflight.outputs.changed == 'true' && inputs.refetch_usd != true
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.usd_key }}.json.gz
           key: web-prices-${{ steps.preflight.outputs.usd_key }}
-      - name: Cache Cardmarket EUR guide
+
+      - name: Cache Pokemon Cardmarket EUR guide
         if: steps.preflight.outputs.changed == 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.eur_key }}.json.gz
           key: web-prices-${{ steps.preflight.outputs.eur_key }}
-      - name: Build and verify daily snapshot
+
+      - name: Cache Magic TCGplayer USD index
+        if: steps.preflight.outputs.changed == 'true' && steps.preflight.outputs.mtg_usd_key != '' && inputs.refetch_usd != true
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.mtg_usd_key }}.json.gz
+          key: web-prices-${{ steps.preflight.outputs.mtg_usd_key }}
+
+      - name: Cache Magic Cardmarket EUR guide
+        if: steps.preflight.outputs.changed == 'true' && steps.preflight.outputs.mtg_eur_key != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.mtg_eur_key }}.json.gz
+          key: web-prices-${{ steps.preflight.outputs.mtg_eur_key }}
+
+      - name: Cache Magic pack product-ID map (per mtg cards.db SHA-256)
+        if: steps.preflight.outputs.changed == 'true' && steps.preflight.outputs.mtg_map_key != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.mtg_map_key }}.json.gz
+          key: web-prices-${{ steps.preflight.outputs.mtg_map_key }}
+
+      - name: Build and verify prices.json + prices-v2.json
         if: steps.preflight.outputs.changed == 'true'
         id: build
         env:
+          STATE: ${{ steps.state.outputs.dir }}
           FORCE: ${{ inputs.force }}
           REFETCH_USD: ${{ inputs.refetch_usd }}
+          REBUILD: ${{ inputs.rebuild }}
         run: |
           set -euo pipefail
           folder=$(mktemp -d "$RUNNER_TEMP/web-prices.XXXXXXXX")
-          args=(--output "$folder/prices.json" --cache-dir "$RUNNER_TEMP/price-cache")
-          if [[ -f "$RUNNER_TEMP/previous-prices.json" ]]; then
-            args+=(--previous-prices "$RUNNER_TEMP/previous-prices.json")
-          fi
+          args=(--output "$folder/prices.json" --output-v2 "$folder/prices-v2.json"
+                --history-source "$STATE/history" --history-dir "$folder/history"
+                --cache-dir "$RUNNER_TEMP/price-cache" --github-output "$GITHUB_OUTPUT"
+                --health-output "$RUNNER_TEMP/publish-health.json")
+          for pair in "previous-prices:prices.json" "previous-prices-v2:prices-v2.json" "packs-manifest:packs-manifest.json"; do
+            if [[ -f "$STATE/${pair#*:}" ]]; then args+=("--${pair%%:*}" "$STATE/${pair#*:}"); fi
+          done
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
           if [[ "$REFETCH_USD" == true ]]; then args+=(--refetch-usd); fi
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then args+=(--rebuild); fi
+          if [[ "$REBUILD" == true || "$GITHUB_EVENT_NAME" == push ]]; then args+=(--rebuild); fi
           python3 -B .github/scripts/sync_web_prices.py "${args[@]}"
           if [[ -f "$folder/prices.json" ]]; then
             python3 -m json.tool "$folder/prices.json" > /dev/null
+            # A failed Magic build keeps the previously published prices-v2.json + history
+            # (prices-v2.json is all-or-nothing); 0.17.x users still receive today's prices.json.
+            if [[ ! -f "$folder/prices-v2.json" && -f "$STATE/prices-v2.json" ]]; then
+              cp "$STATE/prices-v2.json" "$folder/prices-v2.json"
+              rm -rf "$folder/history"; cp -R "$STATE/history" "$folder/history"
+            fi
+            if [[ -f "$STATE/packs-manifest.json" ]]; then
+              cp "$STATE/packs-manifest.json" "$folder/packs-manifest.json"
+            fi
             echo "folder=$folder" >> "$GITHUB_OUTPUT"
           fi
-      - name: Publish only prices.json on a new root commit
+
+      - name: Publish to Cloudflare R2 primary CDN (history, then prices-v2.json, then prices.json)
+        id: r2
+        if: steps.build.outputs.folder != ''
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET_NAME || 'miror-cdn' }}
+          FOLDER: ${{ steps.build.outputs.folder }}
+        run: |
+          set -euo pipefail
+          : "${R2_ENDPOINT_URL:?R2 endpoint must be configured}"
+          # Each object PUT is atomic. History lands first so a reader of the new feed can always
+          # find its d7 base; prices.json (0.17.x) is replaced last.
+          if [[ -d "$FOLDER/history" ]]; then
+            aws s3 sync "$FOLDER/history" "s3://$R2_BUCKET/prices/history" --delete \
+              --endpoint-url "$R2_ENDPOINT_URL" \
+              --cache-control "public, max-age=3600" --content-type "application/gzip"
+          fi
+          for name in prices-v2.json prices.json; do
+            if [[ ! -f "$FOLDER/$name" ]]; then continue; fi
+            aws s3 cp "$FOLDER/$name" "s3://$R2_BUCKET/prices/$name" \
+              --endpoint-url "$R2_ENDPOINT_URL" \
+              --cache-control "public, max-age=60, must-revalidate" \
+              --content-type "application/json; charset=utf-8"
+          done
+
+      - name: Publish one atomic orphan commit to GitHub `web-prices` fallback
+        id: github
         if: steps.build.outputs.folder != ''
         working-directory: ${{ steps.build.outputs.folder }}
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED: ${{ steps.preflight.outputs.expected }}
+          EXPECTED: ${{ steps.state.outputs.expected }}
         run: |
           set -euo pipefail
           git init
           git checkout --orphan web-prices
-          git config user.name Will
-          git config user.email willwolf3@gmail.com
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git add -- prices.json
+          for name in prices-v2.json packs-manifest.json history; do
+            if [[ -e "$name" ]]; then git add -- "$name"; fi
+          done
           git commit -m "Update daily web price snapshot"
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
             git push --force-with-lease="refs/heads/web-prices:$EXPECTED" origin HEAD:refs/heads/web-prices
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify both origins serve the new prices-v2.json sources
+        id: verify
+        if: steps.github.outputs.sha != ''
+        env:
+          FOLDER: ${{ steps.build.outputs.folder }}
+          SHA: ${{ steps.github.outputs.sha }}
+          R2_OK: ${{ steps.r2.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$FOLDER/prices-v2.json" ]]; then echo "No prices-v2.json published yet"; exit 0; fi
+          urls=(--verify-published "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$SHA/prices-v2.json")
+          if [[ "$R2_OK" == success ]]; then
+            urls+=(--verify-published "$R2_PUBLIC_BASE_URL/prices/prices-v2.json?v=$SHA")
+          fi
+          python3 -B .github/scripts/sync_web_prices.py --expect-v2 "$FOLDER/prices-v2.json" "${urls[@]}"
+
+      - name: Report R2 failure after publishing the GitHub fallback
+        if: steps.r2.outcome == 'failure'
+        run: |
+          echo "::error title=R2 publish failed::GitHub web-prices fallback was published; R2 is stale."
+          exit 1
+
+      - name: Publish-health gate (staleness / lag alerting)
+        if: always() && (steps.build.outputs.health_ok == 'false' || (steps.build.outputs.health_ok == '' && steps.preflight.outputs.health_ok == 'false') || steps.build.outputs.v2 == 'false')
+        run: |
+          echo "::error title=Daily price publish health::A market lags its expected date or prices-v2.json was not rebuilt. See the job summary."
+          exit 1

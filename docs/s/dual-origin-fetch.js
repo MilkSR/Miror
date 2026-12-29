@@ -1,0 +1,169 @@
+/**
+ * Dual-origin Cloudflare R2 -> GitHub fallback helper for `miror.dog/s/viewer.js` (#30).
+ *
+ * Staged inside `MilkSR/MirorTCGScanner` (`scripts/ContentUpdate/miror_web_mirror/docs/s/dual-origin-fetch.js`)
+ * to respect workspace isolation. Load before `viewer.js` using the accompanying viewer.patch.
+ *
+ * Design:
+ *  - Tries Cloudflare R2 (`https://cdn.miror.dog/...`) first: `$0` egress, strong `ETag`,
+ *    `Access-Control-Allow-Origin: *`, and 60-second edge revalidation without GitHub Raw's
+ *    fixed 5-minute Fastly cache or 403 OPTIONS preflight block.
+ *  - Automatically fails over to GitHub (`raw.githubusercontent.com/MilkSR/Miror/web-prices/...`
+ *    or local Pages `./prices.json` / `./catalog.json`) on network error, timeout, HTTP 4xx/5xx,
+ *    or validator rejection.
+ *  - Two daily price feeds are published by the same run (#11):
+ *      * `prices.json`    -- frozen schema 1 Pokemon feed. `buildPriceUrls()` keeps serving it to the
+ *                            current Pokemon-only viewer, whose `validPriceSnapshot` (like 0.17.x apps)
+ *                            rejects Magic finishes and inline `d7` keys.
+ *      * `prices-v2.json` -- 1.0 multi-game feed (schema 2: Pokemon + Magic, per-card `d7`,
+ *                            `sources`, `games`, `d7Window`, `fx`). Use `buildPricesV2Urls()` +
+ *                            `validPricesV2Envelope()` for multi-game consumers (e.g. #19 binder viewer).
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory()
+  } else {
+    root.MirorDualOrigin = factory()
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict'
+
+  const DEFAULT_ORIGINS = Object.freeze({
+    r2BaseUrl: 'https://cdn.miror.dog',
+    githubWebPricesBaseUrl: 'https://raw.githubusercontent.com/MilkSR/Miror/web-prices',
+    githubPagesBaseUrl: 'https://miror.dog/s',
+  })
+
+  function buildPriceUrls(origins = DEFAULT_ORIGINS) {
+    const r2 = (origins.r2BaseUrl || DEFAULT_ORIGINS.r2BaseUrl).replace(/\/+$/, '')
+    const gh = (origins.githubWebPricesBaseUrl || DEFAULT_ORIGINS.githubWebPricesBaseUrl).replace(/\/+$/, '')
+    const pages = (origins.githubPagesBaseUrl || DEFAULT_ORIGINS.githubPagesBaseUrl).replace(/\/+$/, '')
+    return [
+      `${r2}/prices/prices.json`,
+      `${gh}/prices.json`,
+      `${pages}/prices.json`,
+    ]
+  }
+
+  function buildPricesV2Urls(origins = DEFAULT_ORIGINS) {
+    const r2 = (origins.r2BaseUrl || DEFAULT_ORIGINS.r2BaseUrl).replace(/\/+$/, '')
+    const gh = (origins.githubWebPricesBaseUrl || DEFAULT_ORIGINS.githubWebPricesBaseUrl).replace(/\/+$/, '')
+    return [
+      `${r2}/prices/prices-v2.json`,
+      `${gh}/prices-v2.json`,
+    ]
+  }
+
+  const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+  /** Cheap envelope check for prices-v2.json (row-level validation stays with the consumer). */
+  function validPricesV2Envelope(value) {
+    if (!value || typeof value !== 'object' || value.schemaVersion !== 2) return false
+    const updated = value.updated
+    if (!updated || !DAY_RE.test(updated.USD || '') || !DAY_RE.test(updated.EUR || '')) return false
+    if (!value.sources || typeof value.sources !== 'object') return false
+    if (!value.games || typeof value.games !== 'object' || !Object.keys(value.games).length) return false
+    return Boolean(value.cards && typeof value.cards === 'object' && Object.keys(value.cards).length)
+  }
+
+  /** Extracts `sources` from the first <= 1 KiB of prices-v2.json (same slice the 5-minute watcher reads). */
+  function parsePriceSources(prefixText) {
+    const match = /"sources"\s*:\s*(\{[^{}]*\})/.exec(String(prefixText || ''))
+    if (!match) return null
+    try {
+      const parsed = JSON.parse(match[1])
+      return parsed && typeof parsed === 'object' ? parsed : null
+    } catch (_) {
+      return null
+    }
+  }
+
+  function buildPacksManifestUrls(origins = DEFAULT_ORIGINS) {
+    const r2 = (origins.r2BaseUrl || DEFAULT_ORIGINS.r2BaseUrl).replace(/\/+$/, '')
+    const gh = (origins.githubWebPricesBaseUrl || DEFAULT_ORIGINS.githubWebPricesBaseUrl).replace(/\/+$/, '')
+    return [
+      `${r2}/packs/packs-manifest.json`,
+      `${gh}/packs-manifest.json`,
+    ]
+  }
+
+  function buildCatalogUrls(origins = DEFAULT_ORIGINS, localCatalogUrl = './catalog.json') {
+    const r2 = (origins.r2BaseUrl || DEFAULT_ORIGINS.r2BaseUrl).replace(/\/+$/, '')
+    return [
+      `${r2}/web/catalog.json`,
+      localCatalogUrl,
+    ]
+  }
+
+  function isTransientStatus(status) {
+    return status === 408 || status === 429 || (status >= 500 && status <= 599)
+  }
+
+  /**
+   * Fetches JSON from an ordered list of candidate URLs (R2 primary -> GitHub fallback),
+   * validating the parsed payload before accepting it so a corrupt/HTML error body on one
+   * origin transparently falls through to the surviving origin.
+   */
+  async function fetchJsonWithFallback(urls, options = {}) {
+    const fetchImpl = options.fetchImpl || (typeof fetch === 'function' ? fetch : null)
+    if (!fetchImpl) throw new Error('fetch API unavailable')
+    const validate = options.validate || (value => value != null && typeof value === 'object')
+    const attemptsPerOrigin = Math.max(1, options.attemptsPerOrigin || 1)
+    const timeoutMs = Math.max(500, options.timeoutMs || 12000)
+    const cacheMode = options.cache || 'no-cache'
+    const onOriginLoaded = options.onOriginLoaded || null
+
+    let lastError = null
+    for (const url of urls) {
+      if (!url) continue
+      for (let attempt = 0; attempt < attemptsPerOrigin; attempt++) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null
+        try {
+          const init = {
+            cache: cacheMode,
+            credentials: 'omit',
+          }
+          if (controller) init.signal = controller.signal
+          const response = await fetchImpl(url, init)
+          if (!response || !response.ok) {
+            const status = response ? response.status : 0
+            lastError = new Error(`HTTP ${status} from ${url}`)
+            if (isTransientStatus(status) && attempt + 1 < attemptsPerOrigin) continue
+            break
+          }
+          const clone = onOriginLoaded && typeof response.clone === 'function' ? response.clone() : null
+          const parsed = await response.json()
+          if (!validate(parsed)) {
+            lastError = new Error(`Validation rejected payload from ${url}`)
+            break
+          }
+          if (onOriginLoaded) {
+            try { onOriginLoaded(url, clone) } catch (_) { /* ignore cache callback failure */ }
+          }
+          return { data: parsed, originUrl: url }
+        } catch (err) {
+          lastError = err
+          if (err && err.name === 'SyntaxError') break
+        } finally {
+          if (timer) clearTimeout(timer)
+        }
+      }
+    }
+    if (options.throwOnExhausted) {
+      throw lastError || new Error('All delivery origins failed')
+    }
+    return null
+  }
+
+  return Object.freeze({
+    DEFAULT_ORIGINS,
+    buildPriceUrls,
+    buildPricesV2Urls,
+    validPricesV2Envelope,
+    parsePriceSources,
+    buildPacksManifestUrls,
+    buildCatalogUrls,
+    fetchJsonWithFallback,
+  })
+})
