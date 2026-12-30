@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           state="$RUNNER_TEMP/published"
-          mkdir -p "$state/history"
+          mkdir -p "$state/history" "$state/ck"
           head=$(git ls-remote --refs origin refs/heads/web-prices)
           expected=${head%%[[:space:]]*}
           if [[ -n "$expected" ]]; then
@@ -91,6 +91,9 @@ jobs:
             done
             if git cat-file -e "$expected:history" 2>/dev/null; then
               git archive "$expected" history | tar -x -C "$state"
+            fi
+            if git cat-file -e "$expected:ck" 2>/dev/null; then
+              git archive "$expected" ck | tar -x -C "$state"
             fi
           fi
           echo "expected=$expected" >> "$GITHUB_OUTPUT"
@@ -170,6 +173,7 @@ jobs:
           folder=$(mktemp -d "$RUNNER_TEMP/web-prices.XXXXXXXX")
           args=(--output "$folder/prices.json" --output-v2 "$folder/prices-v2.json"
                 --history-source "$STATE/history" --history-dir "$folder/history"
+                --ck-source "$STATE/ck" --ck-dir "$folder/ck"
                 --cache-dir "$RUNNER_TEMP/price-cache" --github-output "$GITHUB_OUTPUT"
                 --health-output "$RUNNER_TEMP/publish-health.json")
           for pair in "previous-prices:prices.json" "previous-prices-v2:prices-v2.json" "packs-manifest:packs-manifest.json"; do
@@ -186,6 +190,9 @@ jobs:
             if [[ ! -f "$folder/prices-v2.json" && -f "$STATE/prices-v2.json" ]]; then
               cp "$STATE/prices-v2.json" "$folder/prices-v2.json"
               rm -rf "$folder/history"; cp -R "$STATE/history" "$folder/history"
+            fi
+            if [[ ! -d "$folder/ck" && -d "$STATE/ck" ]]; then
+              cp -R "$STATE/ck" "$folder/ck"
             fi
             if [[ -f "$STATE/packs-manifest.json" ]]; then
               cp "$STATE/packs-manifest.json" "$folder/packs-manifest.json"
@@ -215,6 +222,11 @@ jobs:
               --endpoint-url "$R2_ENDPOINT_URL" \
               --cache-control "public, max-age=3600" --content-type "application/gzip"
           fi
+          if [[ -d "$FOLDER/ck" && "${{ steps.build.outputs.ck_refreshed }}" == "true" ]]; then
+            aws s3 sync "$FOLDER/ck" "s3://$R2_BUCKET/prices/ck" --delete \
+              --endpoint-url "$R2_ENDPOINT_URL" \
+              --cache-control "public, max-age=86400" --content-type "application/json; charset=utf-8"
+          fi
           for name in prices-v2.json prices.json; do
             if [[ ! -f "$FOLDER/$name" ]]; then continue; fi
             aws s3 cp "$FOLDER/$name" "s3://$R2_BUCKET/prices/$name" \
@@ -238,7 +250,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git add -- prices.json
-          for name in prices-v2.json packs-manifest.json history; do
+          for name in prices-v2.json packs-manifest.json history ck; do
             if [[ -e "$name" ]]; then git add -- "$name"; fi
           done
           git commit -m "Update daily web price snapshot"

@@ -59,6 +59,9 @@ TCGCSV = "https://tcgcsv.com/tcgplayer/3"
 TCGCSV_MTG = "https://tcgcsv.com/tcgplayer/1"
 GUIDE = "https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_6.json"
 GUIDE_MTG = "https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_1.json"
+CK_PRICELIST_URL = "https://api.cardkingdom.com/api/v2/pricelist"
+MIN_CK_CARDS = 80_000
+CK_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 USER_AGENT = "MirorWebPriceSync/1.0 (+https://miror.dog)"
 HEADERS = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"}
 ATTRIBUTES = ("type", "subtype", "size", "stamp", "foil")
@@ -1523,6 +1526,76 @@ def build_mtg(up, cache_dir, refetch, profile, pool):
     return finish
 
 
+def sync_cardkingdom_shards(ck_source, ck_dir, today_utc, rebuild=False, pricelist_override=None):
+    """Build or reuse 256 scryfall_id-prefixed Card Kingdom direct URL shards (fail-open).
+
+    Returns True when fresh shards were generated and should be uploaded to R2.
+    """
+    ck_dir = Path(ck_dir)
+    ck_source = Path(ck_source) if ck_source else None
+    meta_path = (ck_source / "meta.json") if ck_source else None
+
+    def copy_prior():
+        if not ck_source or not ck_source.is_dir():
+            return
+        if ck_source.resolve() == ck_dir.resolve():
+            return
+        if ck_dir.exists():
+            shutil.rmtree(ck_dir)
+        shutil.copytree(ck_source, ck_dir)
+
+    if not rebuild and pricelist_override is None and meta_path and meta_path.is_file():
+        try:
+            meta = json.loads(meta_path.read_bytes())
+            if (meta.get("day") == today_utc
+                    and all((ck_source / f"{i:02x}.json").is_file() for i in range(256))):
+                print(f"Reusing Card Kingdom URL shards from {today_utc} ({meta.get('cards', 0):,} cards)", flush=True)
+                copy_prior()
+                return False
+        except (OSError, ValueError):
+            pass
+
+    try:
+        if pricelist_override is not None:
+            rows = pricelist_override
+        else:
+            payload = download_json_stream(CK_PRICELIST_URL)
+            rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError("Invalid Card Kingdom pricelist payload")
+        by_sf = {}
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            sf = str(item.get("scryfall_id") or "").strip().lower()
+            url = str(item.get("url") or "").strip()
+            if not CK_UUID_RE.match(sf) or not url.startswith("mtg/"):
+                continue
+            variation = str(item.get("variation") or "").lower()
+            is_foil = str(item.get("is_foil") or "").lower() == "true"
+            slot = "e" if "etched" in variation else ("f" if is_foil else "n")
+            by_sf.setdefault(sf, {})[slot] = url[4:]
+        if len(by_sf) < MIN_CK_CARDS:
+            raise ValueError(f"Expected >= {MIN_CK_CARDS} Card Kingdom scryfall_id entries, got {len(by_sf)}")
+
+        shards = {f"{i:02x}": {} for i in range(256)}
+        for sf, entry in by_sf.items():
+            shards[sf[:2]][sf[2:]] = entry
+
+        ck_dir.mkdir(parents=True, exist_ok=True)
+        for prefix, content in shards.items():
+            raw = json.dumps(content, separators=(",", ":"), sort_keys=True).encode("utf-8")
+            atomic_write(ck_dir / f"{prefix}.json", raw)
+        meta = {"schemaVersion": 1, "day": today_utc, "cards": len(by_sf)}
+        atomic_write(ck_dir / "meta.json", json.dumps(meta, separators=(",", ":")).encode("utf-8"))
+        print(f"Built 256 Card Kingdom URL shards ({len(by_sf):,} cards, day={today_utc})", flush=True)
+        return True
+    except Exception as exc:  # noqa: BLE001 - Card Kingdom links must never block daily prices
+        print(f"::warning title=Card Kingdom links::Keeping prior CK shards ({type(exc).__name__}: {exc})", flush=True)
+        copy_prior()
+        return False
+
+
 def sync(args, repo=None):
     profile = Profile()
     up = profile.run("inspect", inspect_upstream, args, repo)
@@ -1596,6 +1669,19 @@ def sync(args, repo=None):
             game_dates.update({g: m["updated"] for g, m in (up.previous_v2.get("games") or {}).items()
                                if g != "pokemon" and isinstance(m, dict)})
 
+    ck_refreshed = False
+    if output_v2:
+        ck_dir = getattr(args, "ck_dir", None) or Path(output_v2).parent / "ck"
+        today_utc = datetime.now(timezone.utc).date().isoformat()
+        ck_refreshed = profile.run(
+            "ck.shards",
+            sync_cardkingdom_shards,
+            getattr(args, "ck_source", None),
+            ck_dir,
+            today_utc,
+            rebuild=rebuild,
+        )
+
     report = evaluate_health(game_dates, grace=_grace(args), max_lag_days=getattr(args, "max_lag_days", 0),
                              errors=errors)
     report["profile"] = profile.stages
@@ -1606,7 +1692,7 @@ def sync(args, repo=None):
         atomic_write(Path(health_output), json.dumps(report, indent=2).encode())
     emit_health(report, profile.stages, extra={"prices-v2.json": "written" if v2_written else "NOT updated"})
     write_outputs(getattr(args, "github_output", None),
-                  {"v2": str(v2_written).lower(), "health_ok": str(report["ok"]).lower()})
+                  {"v2": str(v2_written).lower(), "ck_refreshed": str(ck_refreshed).lower(), "health_ok": str(report["ok"]).lower()})
     return True
 
 
@@ -1673,6 +1759,8 @@ def main():
     parser.add_argument("--previous-prices-v2", help="Published prices-v2.json URL or local file")
     parser.add_argument("--history-source", type=Path, help="Published history/ directory to carry forward")
     parser.add_argument("--history-dir", type=Path, help="Output history/ directory (default: next to prices-v2.json)")
+    parser.add_argument("--ck-source", type=Path, help="Published Card Kingdom URL shard directory to carry forward")
+    parser.add_argument("--ck-dir", type=Path, help="Output Card Kingdom URL shard directory (default: next to prices-v2.json)")
     parser.add_argument("--packs-manifest", type=Path, help="packs-manifest.json naming the staged mtg cards.db")
     parser.add_argument("--mtg-cards-db", type=Path, help="Local mtg cards.db (overrides --packs-manifest)")
     parser.add_argument("--mtg-pack", help="Pack tag recorded for --mtg-cards-db")
