@@ -14,10 +14,14 @@ one that actually matters.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
 from content_signature import ContentSignatureError
+
+ENV_PRIVATE_KEY_PEM = "MIROR_SIGNING_PRIVATE_KEY_PEM"
+ENV_KEY_ID = "MIROR_SIGNING_KEY_ID"
 
 KEYS_DOC = Path(__file__).resolve().parent / "CONTENT_SIGNING_KEYS.md"
 PUBLIC_KEYS_DOC = Path(__file__).resolve().parent / "CONTENT_SIGNING_PUBLIC_KEYS.md"
@@ -36,8 +40,36 @@ def _document(path: Path | None = None) -> str:
     return doc.read_text(encoding="utf-8")
 
 
+def _env_key_id() -> str | None:
+    value = os.environ.get(ENV_KEY_ID, "").strip()
+    return value or None
+
+
+def _env_private_pem() -> str | None:
+    value = os.environ.get(ENV_PRIVATE_KEY_PEM, "").strip()
+    if not value:
+        return None
+    if "\\n" in value and "\n" not in value:
+        value = value.replace("\\n", "\n").strip()
+    return value
+
+
+def _validate_env_key_id(key_id: str) -> str:
+    accepted = public_keys()
+    if key_id not in accepted:
+        raise ContentSignatureError(
+            f"{ENV_KEY_ID}={key_id!r} is not listed in accepted public keys "
+            f"{sorted(accepted)}"
+        )
+    return key_id
+
+
 def primary_key_id(path: Path | None = None) -> str:
-    """The key id currently used for signing, read from the status table."""
+    """The key id currently used for signing, from env vars or the status table."""
+    if path is None:
+        env_id = _env_key_id()
+        if env_id is not None:
+            return _validate_env_key_id(env_id)
     for line in _document(path).splitlines():
         if "in use" in line:
             found = _KEY_ID.findall(line)
@@ -105,7 +137,27 @@ def public_keys(path: Path | None = None) -> dict[str, str]:
 
 
 def signing_key(path: Path | None = None) -> tuple[str, str]:
-    """Returns (key_id, private_pem) for the key currently marked in use."""
+    """Returns (key_id, private_pem) for the key currently marked in use.
+
+    When ``path`` is omitted, ``MIROR_SIGNING_PRIVATE_KEY_PEM`` and
+    ``MIROR_SIGNING_KEY_ID`` take precedence over ``CONTENT_SIGNING_KEYS.md``.
+    """
+    if path is None:
+        env_pem = _env_private_pem()
+        env_id = _env_key_id()
+        if env_pem is not None or env_id is not None:
+            if not env_pem or not env_id:
+                raise ContentSignatureError(
+                    f"both {ENV_PRIVATE_KEY_PEM} and {ENV_KEY_ID} must be set when using "
+                    "environment signing credentials"
+                )
+            _validate_env_key_id(env_id)
+            match = _PEM.search(env_pem)
+            if match is None or match.group("kind") != "PRIVATE":
+                raise ContentSignatureError(
+                    f"{ENV_PRIVATE_KEY_PEM} does not contain a valid PRIVATE KEY PEM block"
+                )
+            return env_id, match.group(0)
     key_id = primary_key_id(path)
     private, _ = load_keys(path)
     pem = private.get(key_id)

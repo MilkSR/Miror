@@ -54,7 +54,48 @@
     ]
   }
 
+  function buildPricesManifestUrls(origins = DEFAULT_ORIGINS) {
+    const r2 = (origins.r2BaseUrl || DEFAULT_ORIGINS.r2BaseUrl).replace(/\/+$/, '')
+    const gh = (origins.githubWebPricesBaseUrl || DEFAULT_ORIGINS.githubWebPricesBaseUrl).replace(/\/+$/, '')
+    return [
+      `${r2}/prices/manifest.json`,
+      `${gh}/prices/manifest.json`,
+    ]
+  }
+
+  function buildPricesFxUrls(origins = DEFAULT_ORIGINS) {
+    const r2 = (origins.r2BaseUrl || DEFAULT_ORIGINS.r2BaseUrl).replace(/\/+$/, '')
+    const gh = (origins.githubWebPricesBaseUrl || DEFAULT_ORIGINS.githubWebPricesBaseUrl).replace(/\/+$/, '')
+    return [
+      `${r2}/prices/fx.json`,
+      `${gh}/prices/fx.json`,
+    ]
+  }
+
+  function buildPerGamePriceUrls(game, origins = DEFAULT_ORIGINS) {
+    if (typeof game !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(game)) {
+      throw new Error(`Invalid game pack id: ${game}`)
+    }
+    const r2 = (origins.r2BaseUrl || DEFAULT_ORIGINS.r2BaseUrl).replace(/\/+$/, '')
+    const gh = (origins.githubWebPricesBaseUrl || DEFAULT_ORIGINS.githubWebPricesBaseUrl).replace(/\/+$/, '')
+    return [
+      `${r2}/prices/${game}/prices-v1.json`,
+      `${gh}/prices/${game}/prices-v1.json`,
+    ]
+  }
+
   const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+  /** Cheap envelope check for prices/<game>/prices-v1.json (Contract 2, schemaVersion = 3). */
+  function validPerGamePricesEnvelope(value, expectedGame) {
+    if (!value || typeof value !== 'object' || value.schemaVersion !== 3) return false
+    if (expectedGame && value.game !== expectedGame) return false
+    if (typeof value.game !== 'string' || !value.game) return false
+    const updated = value.updated
+    if (!updated || !DAY_RE.test(updated.USD || '') || !DAY_RE.test(updated.EUR || '')) return false
+    if (!value.sources || typeof value.sources !== 'object') return false
+    return Boolean(value.cards && typeof value.cards === 'object' && Object.keys(value.cards).length)
+  }
 
   /** Cheap envelope check for prices-v2.json (row-level validation stays with the consumer). */
   function validPricesV2Envelope(value) {
@@ -160,7 +201,11 @@
     DEFAULT_ORIGINS,
     buildPriceUrls,
     buildPricesV2Urls,
+    buildPricesManifestUrls,
+    buildPricesFxUrls,
+    buildPerGamePriceUrls,
     validPricesV2Envelope,
+    validPerGamePricesEnvelope,
     parsePriceSources,
     buildPacksManifestUrls,
     buildCatalogUrls,

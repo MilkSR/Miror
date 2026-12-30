@@ -1,0 +1,246 @@
+name: Approve AMBER Content Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      game:
+        description: "Game pack id (pokemon or mtg)"
+        required: true
+        type: choice
+        options:
+          - pokemon
+          - mtg
+      candidate_sha256:
+        description: "Exact 64-hex SHA-256 of the verified AMBER candidate bundle"
+        required: true
+        type: string
+      baseline_version:
+        description: "Expected live pack version (must match artifact baseline and live latest)"
+        required: true
+        type: string
+      artifact_run_id:
+        description: "GitHub Actions run ID in private R2 candidates/<run_id>/<game>/"
+        required: true
+        type: string
+      approval_reason:
+        description: "Short human review note justifying AMBER promotion"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: approve-amber-${{ inputs.game }}
+  cancel-in-progress: false
+
+jobs:
+  approve-and-publish:
+    if: github.actor == 'MilkSR'
+    runs-on: ubuntu-latest
+    environment: production-content-signing
+    permissions:
+      contents: write
+    steps:
+      - name: Enforce authorized approver and input format
+        run: |
+          set -euo pipefail
+          if [ "${{ github.actor }}" != "MilkSR" ]; then
+            echo "DENIED: only MilkSR may approve AMBER releases (got ${{ github.actor }})" >&2
+            exit 1
+          fi
+          SHA="${{ inputs.candidate_sha256 }}"
+          if ! echo "$SHA" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "DENIED: candidate_sha256 must be 64 lowercase hex characters" >&2
+            exit 1
+          fi
+          BASE="${{ inputs.baseline_version }}"
+          if ! echo "$BASE" | grep -Eq '^[0-9]+$'; then
+            echo "DENIED: baseline_version must be a non-negative integer" >&2
+            exit 1
+          fi
+
+      - name: Checkout builder repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --require-hashes -r scripts/ContentUpdate/ci_workflows/requirements.lock || python -m pip install numpy opencv-python-headless Pillow cryptography zstandard
+
+      - name: Download digest-bound candidate bundle and verdict from private R2
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_READ_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_READ_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
+        run: |
+          set -euo pipefail
+          GAME="${{ inputs.game }}"
+          mkdir -p /tmp/amber-in /tmp/amber-verdict /tmp/amber-work "/tmp/builder-state/${GAME}"
+          aws s3 cp "s3://${BUILDER_STATE_BUCKET}/candidates/${{ inputs.artifact_run_id }}/${GAME}/candidate-bundle.tar.gz" \
+            /tmp/amber-in/candidate-bundle.tar.gz \
+            --endpoint-url "${R2_ENDPOINT_URL}"
+          aws s3 cp "s3://${BUILDER_STATE_BUCKET}/candidates/${{ inputs.artifact_run_id }}/${GAME}/verdict.json" \
+            /tmp/amber-verdict/verdict.json \
+            --endpoint-url "${R2_ENDPOINT_URL}"
+          aws s3 sync "s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/" "/tmp/builder-state/${GAME}/" \
+            --endpoint-url "${R2_ENDPOINT_URL}"
+
+      - name: Verify candidate_sha256, artifact-bound baseline_version, live_latest, and AMBER verdict
+        env:
+          LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
+        run: |
+          set -euo pipefail
+          ACTUAL="$(sha256sum /tmp/amber-in/candidate-bundle.tar.gz | awk '{print $1}')"
+          EXPECTED="${{ inputs.candidate_sha256 }}"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "DENIED: candidate_sha256 mismatch (expected=$EXPECTED actual=$ACTUAL)" >&2
+            exit 1
+          fi
+          tar -xzf /tmp/amber-in/candidate-bundle.tar.gz -C /tmp/amber-work
+          ARTIFACT_BASE="$(python -c "import json; print(int(json.load(open('/tmp/amber-work/candidate_meta.json'))['baseline_version']))")"
+          if [ "$ARTIFACT_BASE" != "${{ inputs.baseline_version }}" ]; then
+            echo "DENIED: artifact baseline_version=$ARTIFACT_BASE != requested ${{ inputs.baseline_version }}" >&2
+            exit 1
+          fi
+          VERDICT="$(python -c "import json; print(str(json.load(open('/tmp/amber-verdict/verdict.json')).get('verdict', 'RED')).upper())")"
+          if [ "$VERDICT" != "AMBER" ]; then
+            echo "DENIED: independent verifier verdict is '$VERDICT' (only AMBER may be promoted here; RED is blocked)" >&2
+            exit 1
+          fi
+          curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json
+          LIVE_LATEST="$(python -c "import json; data = json.load(open('/tmp/live-packs-manifest.json')); print(int(data.get('packs', {}).get('${{ inputs.game }}', {}).get('version', 0)))")"
+          if [ "$LIVE_LATEST" != "${{ inputs.baseline_version }}" ]; then
+            echo "DENIED: baseline_version=${{ inputs.baseline_version }} != live_latest=$LIVE_LATEST" >&2
+            exit 1
+          fi
+
+      - name: Freshly verify live baseline and re-run independent verify_content_release.py (refuse RED)
+        run: |
+          set -euo pipefail
+          GAME="${{ inputs.game }}"
+          NEXT_VER="$(python -c "import json; print(int(json.load(open('/tmp/amber-work/candidate_meta.json'))['next_version']))")"
+          mkdir -p "/tmp/baseline/${GAME}"
+          python -c "
+          import json, pathlib, sys
+          manifest = json.loads(pathlib.Path('/tmp/live-packs-manifest.json').read_text(encoding='utf-8'))
+          sys.path.insert(0, 'scripts/ContentUpdate/miror_web_mirror/.github/scripts')
+          import sync_web_catalog as swc
+          entry = manifest['packs']['${GAME}']
+          swc.download_pack_release(entry, pathlib.Path('/tmp/baseline/${GAME}'))
+          swc.verify_release(pathlib.Path('/tmp/baseline/${GAME}'), pack_id='${GAME}', format_gen=1)
+          "
+          SET_ARGS=""
+          for sid in $(python -c "import json; d=json.load(open('/tmp/amber-work/candidate_meta.json')); print(' '.join(d.get('ready_set_ids', [])))"); do
+            SET_ARGS="$SET_ARGS --require-set $sid --metadata-update-set $sid"
+          done
+          REQ_META=""
+          if [ "$GAME" = "pokemon" ]; then
+            REQ_META="--require-pack-metadata"
+          fi
+          set +e
+          python scripts/ContentUpdate/verify_content_release.py \
+            --release-dir /tmp/amber-work/unsigned-release \
+            --baseline-dir "/tmp/baseline/${GAME}" \
+            --index-manifest /tmp/amber-work/index-build/master_index_v3_build.json \
+            --pack-id "$GAME" \
+            --format-gen 1 \
+            --content-version "$NEXT_VER" \
+            --pricing-mode strip \
+            $SET_ARGS \
+            $REQ_META \
+            --verdict-json /tmp/amber-recheck.json
+          set -e
+          RECHECK="$(python -c "import json; print(str(json.load(open('/tmp/amber-recheck.json')).get('verdict', 'RED')).upper())")"
+          if [ "$RECHECK" = "RED" ]; then
+            echo "DENIED: independent re-verification returned RED" >&2
+            exit 1
+          fi
+
+      - name: Sign & publish approved AMBER candidate atomically
+        env:
+          MIROR_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.MIROR_SIGNING_PRIVATE_KEY_PEM }}
+          MIROR_SIGNING_KEY_ID: ${{ secrets.MIROR_SIGNING_KEY_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
+          R2_CDN_BUCKET: ${{ vars.R2_CDN_BUCKET || 'miror-cdn' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          GAME="${{ inputs.game }}"
+          BASE_VER="${{ inputs.baseline_version }}"
+          NEXT_VER="$(python -c "import json; print(int(json.load(open('/tmp/amber-work/candidate_meta.json'))['next_version']))")"
+          echo "Approved by ${{ github.actor }}: ${{ inputs.approval_reason }}"
+          python scripts/ContentUpdate/sign_content_release.py \
+            /tmp/amber-work/unsigned-release \
+            --pack-id "$GAME" \
+            --version "$NEXT_VER" \
+            --format-gen 1
+          cp -a /tmp/live-packs-manifest.json /tmp/amber-work/existing-packs-manifest.json
+          python scripts/ContentUpdate/build_packs_manifest.py \
+            --pack-release /tmp/amber-work/unsigned-release \
+            --retain-existing-manifest /tmp/amber-work/existing-packs-manifest.json \
+            --output /tmp/amber-work/packs-manifest.json \
+            --staging-root /tmp/amber-work/r2-staging \
+            --primary-base-url "https://cdn.miror.dog" \
+            --copy-raw-to-staging
+          python scripts/ContentUpdate/publish_r2_and_github.py \
+            --manifest /tmp/amber-work/packs-manifest.json \
+            --staging-root /tmp/amber-work/r2-staging \
+            --r2-bucket "$R2_CDN_BUCKET" \
+            --r2-endpoint-url "$R2_ENDPOINT_URL" \
+            --github-repo "${GITHUB_REPOSITORY:-MilkSR/Miror}" \
+            --retain-existing-manifest /tmp/amber-work/existing-packs-manifest.json
+          FEATS_ARG=""
+          if [ -f "/tmp/amber-work/state_update/artwork-feats-v${NEXT_VER}.npz" ]; then
+            FEATS_ARG="--artwork-feats-npz /tmp/amber-work/state_update/artwork-feats-v${NEXT_VER}.npz"
+          fi
+          REG_ARG=""
+          if [ -f "/tmp/amber-work/state_update/pack_identity_registry.json" ]; then
+            REG_ARG="--registry /tmp/amber-work/state_update/pack_identity_registry.json"
+          fi
+          python scripts/ContentUpdate/manage_builder_state.py bootstrap \
+            --storage-dir /tmp/new-state \
+            --game "$GAME" \
+            --version "$NEXT_VER" \
+            --expected-version "$BASE_VER" \
+            --pack-dir /tmp/amber-work/unsigned-release \
+            --reuse-anchors-from "/tmp/builder-state/${GAME}" \
+            --cache-dir /tmp/amber-work/state_update/_cache \
+            $REG_ARG \
+            $FEATS_ARG \
+            --r2-bucket "$BUILDER_STATE_BUCKET"
+          if [ "$GAME" = "pokemon" ] && [ -f "docs/s/catalog.json" ]; then
+            python scripts/ContentUpdate/miror_web_mirror/.github/scripts/sync_web_catalog.py \
+              --pack-release-dir /tmp/amber-work/unsigned-release \
+              --tag "pokemon-v${NEXT_VER}" \
+              --output docs/s/catalog.json
+            if ! git diff --quiet docs/s/catalog.json; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add docs/s/catalog.json
+              git commit -m "chore(web): sync catalog from pokemon-v${NEXT_VER}"
+              git push
+            fi
+          fi
+
+      - name: Dispatch sync-web-prices.yml (rebuild=true)
+        env:
+          GH_TOKEN: ${{ secrets.MIROR_WEB_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${GH_TOKEN:-}" ]; then
+            gh workflow run sync-web-prices.yml \
+              --repo "${{ vars.WEB_PRICES_REPO || 'MilkSR/Miror' }}" \
+              -f rebuild=true
+          fi

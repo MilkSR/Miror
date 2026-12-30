@@ -42,6 +42,17 @@ def content_version(tag):
     return int(tag[9:])
 
 
+def parse_pack_tag(tag, expected_pack_id=None):
+    """Parse `<pack_id>-v<N>` into `(pack_id, version)` or raise ValueError."""
+    match = re.fullmatch(r"([a-z0-9]+(?:-[a-z0-9]+)*)-v([1-9][0-9]{0,9})", str(tag))
+    if not match or int(match[2]) > 0x7fffffff:
+        raise ValueError(f"Expected a <pack>-vN tag, got {tag!r}")
+    pack_id, version = match[1], int(match[2])
+    if expected_pack_id is not None and pack_id != expected_pack_id:
+        raise ValueError(f"Expected pack_id {expected_pack_id!r}, got {pack_id!r}")
+    return pack_id, version
+
+
 def download_release(tag, dest):
     if tag:
         content_version(tag)
@@ -101,13 +112,50 @@ def signed_ids(path):
     line = tail[separator + 1:-1]
     if len(line) > 512:
         raise ValueError("Signature line too long")
-    marker, key_id, encoded = line.decode("utf-8").strip().split()
-    if marker != "#miror-sig-v1" or key_id not in KEYS:
-        raise ValueError("Unsupported signature or unknown signing key")
-    signature = base64.b64decode(encoded, validate=True)
-    if not signature:
-        raise ValueError("Empty signature")
-    return key_id, signature, digest(path, size - len(tail) + separator + 1)
+    parts = line.decode("utf-8").strip().split()
+    marker = parts[0] if parts else ""
+    ids_digest = digest(path, size - len(tail) + separator + 1)
+    if marker == "#miror-sig-v1" and len(parts) == 3:
+        _, key_id, encoded = parts
+        if key_id not in KEYS:
+            raise ValueError("Unknown signing key")
+        signature = base64.b64decode(encoded, validate=True)
+        if not signature:
+            raise ValueError("Empty signature")
+        return {
+            "scheme": "v1",
+            "key_id": key_id,
+            "pack_id": "pokemon",
+            "pack_version": None,
+            "format_gen": None,
+            "signature": signature,
+            "ids_digest": ids_digest,
+        }
+    if marker == "#miror-sig-v2" and len(parts) == 6:
+        _, key_id, pack_id, raw_version, raw_format_gen, encoded = parts
+        if key_id not in KEYS:
+            raise ValueError("Unknown signing key")
+        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", pack_id) or len(pack_id) > 64:
+            raise ValueError(f"Invalid pack_id in signature: {pack_id!r}")
+        if not re.fullmatch(r"[1-9][0-9]*", raw_version) or not re.fullmatch(r"[1-9][0-9]*", raw_format_gen):
+            raise ValueError("Non-canonical version or format_gen in v2 signature")
+        pack_version = int(raw_version)
+        format_gen = int(raw_format_gen)
+        if pack_version > 0x7fffffff or format_gen > 0x7fffffff:
+            raise ValueError("v2 signature integer exceeds int32 bound")
+        signature = base64.b64decode(encoded, validate=True)
+        if not signature:
+            raise ValueError("Empty signature")
+        return {
+            "scheme": "v2",
+            "key_id": key_id,
+            "pack_id": pack_id,
+            "pack_version": pack_version,
+            "format_gen": format_gen,
+            "signature": signature,
+            "ids_digest": ids_digest,
+        }
+    raise ValueError("Unsupported signature or unknown signing key")
 
 
 def verify_openssl(key, signature, message):
@@ -128,15 +176,36 @@ def verify_openssl(key, signature, message):
                        input=message, check=True)
 
 
-def verify_release(directory, version):
-    """ContentSignature.kt wire format. No SQLite operations before this succeeds."""
+def verify_release(directory, version, pack_id="pokemon", format_gen=1):
+    """ContentSignature.kt wire format (v2 and legacy v1). No SQLite operations before this succeeds."""
     if not 0 < version <= 0x7fffffff:
         raise ValueError("Invalid content version")
     cards, index, ids = (directory / name for name in FILES)
-    key_id, signature, ids_digest = signed_ids(ids)
+    parsed = signed_ids(ids)
+    key_id = parsed["key_id"]
+    signature = parsed["signature"]
+    ids_digest = parsed["ids_digest"]
     key = base64.b64decode(KEYS[key_id], validate=True)
-    message = (b"miror.content.v1\x00" + struct.pack(">I", version)
-               + digest(cards) + digest(index) + ids_digest)
+    if parsed["scheme"] == "v2":
+        if parsed["pack_id"] != pack_id:
+            raise ValueError(f"Pack mismatch: signed {parsed['pack_id']!r}, expected {pack_id!r}")
+        if parsed["pack_version"] != version:
+            raise ValueError(f"Version mismatch: signed {parsed['pack_version']}, expected {version}")
+        if parsed["format_gen"] != format_gen:
+            raise ValueError(f"Format generation mismatch: signed {parsed['format_gen']}, expected {format_gen}")
+        pack_bytes = pack_id.encode("ascii")
+        message = (
+            b"miror.content.v2\x00"
+            + struct.pack(">B", len(pack_bytes))
+            + pack_bytes
+            + struct.pack(">II", version, format_gen)
+            + digest(cards)
+            + digest(index)
+            + ids_digest
+        )
+    else:
+        message = (b"miror.content.v1\x00" + struct.pack(">I", version)
+                   + digest(cards) + digest(index) + ids_digest)
     try:
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
@@ -147,7 +216,53 @@ def verify_release(directory, version):
         if not isinstance(public_key, ec.EllipticCurvePublicKey) or not isinstance(public_key.curve, ec.SECP256R1):
             raise ValueError("Expected ECDSA P-256")
         public_key.verify(signature, message, ec.ECDSA(hashes.SHA256()))
-    print(f"Verified ECDSA P-256 signature for v{version} with key {key_id}")
+    label = f"{pack_id}-v{version}" if parsed["scheme"] == "v2" else f"v{version}"
+    print(f"Verified ECDSA P-256 ({parsed['scheme']}) signature for {label} with key {key_id}")
+    return parsed
+
+
+def download_pack_release(manifest_path, dest, pack_id="pokemon"):
+    """Download and digest-verify all files of a pack listed in packs-manifest.json."""
+    manifest = json.loads(Path(manifest_path).read_bytes())
+    pack = (manifest.get("packs") or {}).get(pack_id)
+    if not isinstance(pack, dict):
+        raise ValueError(f"Pack {pack_id!r} not found in {manifest_path}")
+    tag = str(pack.get("tag") or f"{pack_id}-v{pack.get('version')}")
+    _, version = parse_pack_tag(tag, expected_pack_id=pack_id)
+    entries = {e.get("name"): e for e in (pack.get("files") or []) if isinstance(e, dict)}
+    for name in FILES:
+        entry = entries.get(name)
+        if not entry:
+            raise ValueError(f"Pack {tag} missing file entry {name}")
+        expected_sha = str(entry.get("rawSha256") or "").lower()
+        expected_bytes = int(entry["rawBytes"])
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_sha) or expected_bytes <= 0:
+            raise ValueError(f"Invalid digest/size for {tag}/{name}")
+        target = Path(dest) / name
+        last_error = None
+        for url in (entry.get("primaryUrl"), entry.get("fallbackUrl")):
+            if not url:
+                continue
+            try:
+                sha, total = hashlib.sha256(), 0
+                with urlopen(Request(url, headers={"User-Agent": "MirorWebCatalogSync/1.0"}), timeout=120) as resp, \
+                        target.open("wb") as out:
+                    stream = gzip.GzipFile(fileobj=resp) if entry.get("transferEncoding") == "gzip" else resp
+                    while chunk := stream.read(1024 * 1024):
+                        total += len(chunk)
+                        if total > expected_bytes:
+                            raise ValueError(f"Oversized asset: {name}")
+                        sha.update(chunk)
+                        out.write(chunk)
+                if total != expected_bytes or sha.hexdigest() != expected_sha:
+                    raise ValueError(f"Digest mismatch for {name} from {url}")
+                last_error = None
+                break
+            except (OSError, ValueError, EOFError) as exc:
+                last_error = exc
+        if last_error is not None:
+            raise ValueError(f"Failed to download verified {tag}/{name}: {last_error}")
+    return tag, version
 
 
 # Cached TCGdex variants provide displayPrice. For raw or detailed products
@@ -470,8 +585,14 @@ def price_data(row, set_id_map):
 
 
 def compact_image(url, number, patterns):
-    """Index [prefix, zero-padding width, suffix] only for exact matches."""
-    if not url or not number:
+    """Index [prefix, zero-padding width, suffix] only for exact matches.
+
+    Scrydex-only / missing-TCGdex image cards normalize to empty string "" so
+    viewer.js accepts the catalog entry instead of rejecting null.
+    """
+    if not url:
+        return ""
+    if not number:
         return url
     path, tail = url.rsplit("/", 1)
     if tail.startswith(("low.", "high.")):
@@ -538,12 +659,30 @@ def build_catalog(db, set_id_map, version, tag):
     }
 
 
+def read_content_meta_set_id_map(db):
+    """Read `set_id_map_json` from `content_meta` if present and valid."""
+    try:
+        row = db.execute("SELECT value FROM content_meta WHERE key = 'set_id_map_json'").fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if not row or not row[0]:
+        return None
+    try:
+        parsed = json.loads(row[0])
+    except (TypeError, ValueError):
+        return None
+    if isinstance(parsed, dict) and parsed and all(isinstance(k, str) and isinstance(v, str) for k, v in parsed.items()):
+        return parsed
+    return None
+
+
 def verify_catalog(db, catalog):
     hosts, found = Counter(), Counter()
     rows = 0
     for card_id, small, large in db.execute("SELECT id, smallImage, largeImage FROM cards"):
         row = catalog["cards"][card_id]
-        for index, expected in ((4, small), (5, large)):
+        for index, raw_expected in ((4, small), (5, large)):
+            expected = raw_expected or ""
             actual = expand_image(row[index], row[1], catalog["imagePrefixes"])
             if actual != expected:
                 raise ValueError(f"{card_id} image {index}: {actual!r} != {expected!r}")
@@ -565,7 +704,9 @@ def generate(database_path: Path, set_id_map: dict, version: int, tag: str) -> b
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA temp_store=MEMORY")
-        catalog = build_catalog(db, set_id_map, version, tag)
+        db_map = read_content_meta_set_id_map(db)
+        effective_map = {**set_id_map, **db_map} if db_map else set_id_map
+        catalog = build_catalog(db, effective_map, version, tag)
         encoded = json.dumps(catalog, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         data = encoded.replace("\u2014", "\\u2014").encode("utf-8")
         verify_catalog(db, json.loads(data))
@@ -574,19 +715,39 @@ def generate(database_path: Path, set_id_map: dict, version: int, tag: str) -> b
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", help="content-vN, or omit to use the latest release")
+    parser.add_argument("--tag", help="content-vN or pokemon-vN, or omit to use the latest release")
+    parser.add_argument("--packs-manifest", type=Path, help="Optional packs-manifest.json to upgrade from signed pokemon pack")
+    parser.add_argument("--pack-release-dir", type=Path, help="Optional local signed pokemon-vN release directory")
     parser.add_argument("--set-id-map", type=Path, help="Optional JSON map to seed the catalog")
+    parser.add_argument("--output", type=Path, default=OUTPUT, help="Output catalog.json path")
     args = parser.parse_args()
-    previous = json.loads(OUTPUT.read_bytes()) if OUTPUT.exists() else {}
+    output_path = args.output
+    previous = json.loads(output_path.read_bytes()) if output_path.exists() else {}
     mapping = (json.loads(args.set_id_map.read_bytes()) if args.set_id_map else previous.get("setIdMap"))
     if not isinstance(mapping, dict) or not mapping or not all(isinstance(v, str) for v in mapping.values()):
         raise ValueError("A valid --set-id-map is required to bootstrap the catalog")
 
     with tempfile.TemporaryDirectory(prefix="miror-content-") as temp:
         folder = Path(temp)
-        tag = download_release(args.tag, folder)
-        version = content_version(tag)
-        verify_release(folder, version)
+        if args.pack_release_dir is not None:
+            folder = args.pack_release_dir
+            if args.tag:
+                _, version = parse_pack_tag(args.tag, expected_pack_id="pokemon")
+                tag = args.tag
+            else:
+                parsed = signed_ids(folder / FILES[2])
+                if parsed["scheme"] != "v2" or parsed["pack_id"] != "pokemon":
+                    raise ValueError("--tag is required for legacy v1 local release directories")
+                version = parsed["pack_version"]
+                tag = f"pokemon-v{version}"
+            verify_release(folder, version, pack_id="pokemon", format_gen=1)
+        elif args.packs_manifest is not None:
+            tag, version = download_pack_release(args.packs_manifest, folder, pack_id="pokemon")
+            verify_release(folder, version, pack_id="pokemon", format_gen=1)
+        else:
+            tag = download_release(args.tag, folder)
+            version = content_version(tag)
+            verify_release(folder, version)
         if version < previous.get("contentVersion", 0):
             print(f"Keeping newer catalog v{previous['contentVersion']}")
             return
@@ -594,12 +755,12 @@ def main():
 
     print(f"{tag}: {len(data):,} bytes raw, {len(gzip.compress(data, compresslevel=9, mtime=0)):,} bytes gzip -9")
     print("SHA-256:", hashlib.sha256(data).hexdigest())
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     # Publish atomically only after the serialized catalog has passed every check.
-    with tempfile.TemporaryDirectory(dir=OUTPUT.parent) as temp:
-        pending = Path(temp) / OUTPUT.name
+    with tempfile.TemporaryDirectory(dir=output_path.parent) as temp:
+        pending = Path(temp) / output_path.name
         pending.write_bytes(data)
-        pending.replace(OUTPUT)
+        pending.replace(output_path)
 
 
 if __name__ == "__main__":

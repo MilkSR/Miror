@@ -95,6 +95,9 @@ jobs:
             if git cat-file -e "$expected:ck" 2>/dev/null; then
               git archive "$expected" ck | tar -x -C "$state"
             fi
+            if git cat-file -e "$expected:prices" 2>/dev/null; then
+              git archive "$expected" prices | tar -x -C "$state"
+            fi
           fi
           echo "expected=$expected" >> "$GITHUB_OUTPUT"
           echo "dir=$state" >> "$GITHUB_OUTPUT"
@@ -171,7 +174,12 @@ jobs:
         run: |
           set -euo pipefail
           folder=$(mktemp -d "$RUNNER_TEMP/web-prices.XXXXXXXX")
+          if [[ -f "$STATE/prices/mtg/prices-v1.json" ]]; then
+            mkdir -p "$folder/prices/mtg"
+            cp "$STATE/prices/mtg/prices-v1.json" "$folder/prices/mtg/prices-v1.json"
+          fi
           args=(--output "$folder/prices.json" --output-v2 "$folder/prices-v2.json"
+                --per-game-dir "$folder/prices"
                 --history-source "$STATE/history" --history-dir "$folder/history"
                 --ck-source "$STATE/ck" --ck-dir "$folder/ck"
                 --cache-dir "$RUNNER_TEMP/price-cache" --github-output "$GITHUB_OUTPUT"
@@ -190,6 +198,11 @@ jobs:
             if [[ ! -f "$folder/prices-v2.json" && -f "$STATE/prices-v2.json" ]]; then
               cp "$STATE/prices-v2.json" "$folder/prices-v2.json"
               rm -rf "$folder/history"; cp -R "$STATE/history" "$folder/history"
+              if [[ -d "$STATE/prices" && ! -f "$folder/prices/pokemon/prices-v1.json" ]]; then
+                rm -rf "$folder/prices"; cp -R "$STATE/prices" "$folder/prices"
+              elif [[ -d "$STATE/prices/mtg" && ! -f "$folder/prices/mtg/prices-v1.json" ]]; then
+                mkdir -p "$folder/prices"; cp -R "$STATE/prices/mtg" "$folder/prices/mtg"
+              fi
             fi
             if [[ ! -d "$folder/ck" && -d "$STATE/ck" ]]; then
               cp -R "$STATE/ck" "$folder/ck"
@@ -227,6 +240,29 @@ jobs:
               --endpoint-url "$R2_ENDPOINT_URL" \
               --cache-control "public, max-age=86400" --content-type "application/json; charset=utf-8"
           fi
+          # Per-game Contract 2 feeds (fx.json, <game>/prices-v1.json, manifest.json) land before prices-v2.json/prices.json.
+          if [[ -d "$FOLDER/prices" ]]; then
+            if [[ -f "$FOLDER/prices/fx.json" ]]; then
+              aws s3 cp "$FOLDER/prices/fx.json" "s3://$R2_BUCKET/prices/fx.json" \
+                --endpoint-url "$R2_ENDPOINT_URL" \
+                --cache-control "public, max-age=60, must-revalidate" \
+                --content-type "application/json; charset=utf-8"
+            fi
+            for game_feed in "$FOLDER"/prices/*/prices-v1.json; do
+              if [[ ! -f "$game_feed" ]]; then continue; fi
+              game=$(basename "$(dirname "$game_feed")")
+              aws s3 cp "$game_feed" "s3://$R2_BUCKET/prices/$game/prices-v1.json" \
+                --endpoint-url "$R2_ENDPOINT_URL" \
+                --cache-control "public, max-age=60, must-revalidate" \
+                --content-type "application/json; charset=utf-8"
+            done
+            if [[ -f "$FOLDER/prices/manifest.json" ]]; then
+              aws s3 cp "$FOLDER/prices/manifest.json" "s3://$R2_BUCKET/prices/manifest.json" \
+                --endpoint-url "$R2_ENDPOINT_URL" \
+                --cache-control "public, max-age=60, must-revalidate" \
+                --content-type "application/json; charset=utf-8"
+            fi
+          fi
           for name in prices-v2.json prices.json; do
             if [[ ! -f "$FOLDER/$name" ]]; then continue; fi
             aws s3 cp "$FOLDER/$name" "s3://$R2_BUCKET/prices/$name" \
@@ -250,7 +286,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git add -- prices.json
-          for name in prices-v2.json packs-manifest.json history ck; do
+          for name in prices prices-v2.json packs-manifest.json history ck; do
             if [[ -e "$name" ]]; then git add -- "$name"; fi
           done
           git commit -m "Update daily web price snapshot"

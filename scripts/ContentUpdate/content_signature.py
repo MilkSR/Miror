@@ -1,7 +1,7 @@
 """
-Detached signatures for Miror content releases.
+Detached signatures for Miror content releases (`miror.content.v2`, plus local-only `v1`).
 
-A content release is three files that must move together: ``cards.db``,
+A content pack release is three files that must move together: ``cards.db``,
 ``master_index_v3.bin`` and ``master_index_v3_ids.txt``. Miror Link relays those files
 between phones over an untrusted radio, so the receiver cannot trust the sender to tell
 the truth about them. The signature is what lets a device check, offline and unaided,
@@ -9,33 +9,35 @@ that a package came from this pipeline regardless of which peer handed it over.
 
 Design notes that are load-bearing rather than stylistic:
 
-*One signature over all three digests.*  Per-file signatures would allow mix-and-match --
-v12's genuine ``cards.db`` beside v13's genuine ``.bin`` and v13's genuine signature,
-every part authentic. Binding all three into a single signed message makes that
-combination unsigned. This is exactly the torn state ``ContentUpdateManager`` warns about
-(a catalog naming cards the gallery cannot scan), now structurally impossible.
+*One signature over per-pack identity, version, format generation, and all three digests.*
+``miror.content.v2`` binds ``(pack_id, pack_version, format_gen, db_sha256, bin_sha256,
+ids_body_sha256)`` into a single signed message:
 
-*The version is inside the message.*  Otherwise a peer can relabel a genuine v12 package
-as v2147483647, and because every version check in the app is relative ("newer than
-mine") and permanent, that would pin the device off updates forever.
+* ``pack_id`` (``"pokemon"``, ``"mtg"``, future ``"pokemon-jp"``) prevents cross-game pack
+  swaps over network or Miror Link relay.
+* ``pack_version`` is monotonic independently per pack (``pokemon`` ``15, 16...``;
+  ``mtg`` ``1, 2...``), preventing version-pinning or rollback attacks.
+* ``format_gen`` (``1`` = Miror ``1.0`` read-only pack format) prevents cross-format
+  ingestion and keeps legacy ``0.17.x`` ``#miror-sig-v1`` clients from ingesting ``1.0``
+  packs.
+* All three file SHA-256 digests live in one signed message so mix-and-match across
+  genuine releases is structurally unsigned.
 
-*The signature lives in the package, appended last.*  It has to travel inside the files so
-a device can relay content it received without being able to forge it -- a signature
-carried in the wire protocol would die after one relay hop. It goes in the ids file
-because that is the only one of the three that can be read safely before verification:
-``cards.db`` would mean opening SQLite (the parse being gated) and the ``.bin`` length is
-checked exactly against the row count. And it is *appended*, never prepended, because
-``printlens_v3_families.tsv`` addresses the global gallery by row position -- shifting
-those positions would make PrintLens rerank against the wrong card, silently.
+*The signature lives in the package, appended last.*  It travels inside the ids file so a
+device can relay exact signed pack bytes without re-signing, and is appended last so
+gallery row positions never shift.
 
 ECDSA P-256 rather than Ed25519: Miror's ``minSdk`` is 26, and Ed25519 only reached the
-Android platform JCA in API 33. ``SHA256withECDSA`` has been available since API 1.
+Android platform JCA in API 33. ``SHA256withECDSA`` has been available since API 1 and
+pairs directly with iOS ``SecKeyVerifySignature``.
 """
 
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
 import hashlib
+import re
 import struct
 from pathlib import Path
 
@@ -49,15 +51,69 @@ INDEX_IDS = "master_index_v3_ids.txt"
 RELEASE_FILES = (CARDS_DB, INDEX_BIN, INDEX_IDS)
 
 SIGNATURE_PREFIX = "#miror-sig-"
-SIGNATURE_TAG = "miror-sig-v1"
+SIGNATURE_TAG_V2 = "miror-sig-v2"
+SIGNATURE_TAG_V1 = "miror-sig-v1"
+SIGNATURE_TAG = SIGNATURE_TAG_V2
 
-# Domain separation: a signature produced for any other purpose must never be
-# reinterpretable as a content signature.
-DOMAIN = b"miror.content.v1\x00"
+# Domain separation: a signature produced for any other purpose or format version
+# must never be reinterpretable here.
+DOMAIN_V2 = b"miror.content.v2\x00"
+DOMAIN_V1 = b"miror.content.v1\x00"
+DOMAIN = DOMAIN_V2
+
+DEFAULT_PACK_ID = "pokemon"
+CURRENT_FORMAT_GEN = 1
+MAX_PACK_ID_BYTES = 64
+MAX_POSITIVE_INT32 = 0x7FFFFFFF
+
+_PACK_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_CANONICAL_POSITIVE_INT_RE = re.compile(r"^[1-9][0-9]*$")
+_RESERVED_PACK_IDS = frozenset({"content"})
 
 
 class ContentSignatureError(Exception):
     """Raised for any malformed, missing or invalid release signature."""
+
+
+@dataclass(frozen=True)
+class ParsedSignatureV2:
+    key_id: str
+    pack_id: str
+    pack_version: int
+    format_gen: int
+    signature: bytes
+
+
+# -------------------------------------------------------------------- pack validation
+
+
+def validate_pack_id(pack_id: str) -> str:
+    """Validate canonical lowercase pack identifier (e.g. 'pokemon', 'mtg', 'pokemon-jp')."""
+    if not isinstance(pack_id, str):
+        raise ContentSignatureError(f"pack_id must be a string, got {pack_id!r}")
+    if (
+        not pack_id
+        or len(pack_id) > MAX_PACK_ID_BYTES
+        or pack_id in _RESERVED_PACK_IDS
+        or not _PACK_ID_RE.fullmatch(pack_id)
+    ):
+        raise ContentSignatureError(f"invalid canonical pack_id: {pack_id!r}")
+    return pack_id
+
+
+def _validate_positive_int32(value: int, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (1 <= value <= MAX_POSITIVE_INT32):
+        raise ContentSignatureError(f"{label} must be in 1..{MAX_POSITIVE_INT32}, got {value!r}")
+    return value
+
+
+def _parse_canonical_int32(token: str, label: str) -> int:
+    if not _CANONICAL_POSITIVE_INT_RE.fullmatch(token):
+        raise ContentSignatureError(f"non-canonical {label}: {token!r}")
+    value = int(token)
+    if value > MAX_POSITIVE_INT32:
+        raise ContentSignatureError(f"{label} exceeds int32 bound: {value}")
+    return value
 
 
 # --------------------------------------------------------------------------- ids parsing
@@ -106,14 +162,7 @@ def split_signature(raw: bytes) -> tuple[bytes, str | None]:
 
 
 def assert_no_signature_in_body(body: bytes) -> None:
-    """A signed release carries exactly one signature line, and it is the last one.
-
-    A second marker is not forgeable -- the body is covered by the signature, so any
-    marker inside it was authored by this pipeline. It is still refused, because "the
-    final line is the signature" and "there is one signature" are different claims, and
-    tools that reasonably assume the second would disagree about which line is
-    authoritative. Canonical inputs are what make signature schemes debuggable.
-    """
+    """A signed release carries exactly one signature line, and it is the last one."""
     for number, line in enumerate(body.split(b"\n"), start=1):
         if line.strip().startswith(SIGNATURE_PREFIX.encode("ascii")):
             raise ContentSignatureError(
@@ -139,46 +188,90 @@ def ids_body_bytes(path: Path) -> bytes:
 
 
 def sha256_ids_body_hex(path: Path) -> str:
-    """Hex digest of the ids **body** -- the value recorded and compared everywhere.
-
-    Not the whole-file digest, and the distinction is load-bearing. ``cards.db`` carries
-    ``index_ids_sha256`` in its ``content_meta``, and it has to be stamped *before* the
-    release is signed, because the database's own digest is one of the three inside the
-    signature. Stamping afterwards would invalidate the thing being stamped.
-
-    So the only value that can be both recorded at build time and re-derived at verify
-    time is the body digest. It is also the semantically right one: this hash identifies
-    the gallery content, while the signature covers the envelope around it.
-
-    For an unsigned file this equals the whole-file digest, so existing baselines and
-    manifests keep verifying unchanged.
-    """
+    """Hex digest of the ids **body** -- the value recorded and compared everywhere."""
     return hashlib.sha256(ids_body_bytes(path)).hexdigest()
 
 
-def build_message(version: int, db_digest: bytes, bin_digest: bytes, ids_digest: bytes) -> bytes:
-    """The exact byte string that gets signed and verified.
-
-    Any change here is a wire-format break and must be matched byte-for-byte by
-    ``ContentSignature.kt``. The round-trip test exists to catch drift.
-    """
-    if version <= 0:
-        raise ContentSignatureError(f"content version must be positive, got {version}")
+def _validate_digests(db_digest: bytes, bin_digest: bytes, ids_digest: bytes) -> None:
     for name, digest in (("cards.db", db_digest), ("index bin", bin_digest), ("ids", ids_digest)):
         if len(digest) != 32:
             raise ContentSignatureError(f"{name} digest must be 32 bytes, got {len(digest)}")
-    return DOMAIN + struct.pack(">I", version) + db_digest + bin_digest + ids_digest
 
 
-def release_message(release_dir: Path, version: int) -> bytes:
-    """Builds the signed message for a release directory, ignoring any existing signature."""
+def build_message_v2(
+    pack_id: str,
+    pack_version: int,
+    format_gen: int,
+    db_digest: bytes,
+    bin_digest: bytes,
+    ids_digest: bytes,
+) -> bytes:
+    """Exact byte string signed and verified for ``miror.content.v2``.
+
+    Must match ``ContentSignature.kt`` on Android and iOS byte-for-byte:
+      DOMAIN_V2 ("miror.content.v2\\x00", 17B)
+      || uint8(len(pack_id)) || pack_id_ascii
+      || uint32_be(pack_version)
+      || uint32_be(format_gen)
+      || db_sha256 (32B) || bin_sha256 (32B) || ids_body_sha256 (32B)
+    """
+    canonical_pack = validate_pack_id(pack_id)
+    version = _validate_positive_int32(pack_version, "pack version")
+    fmt_gen = _validate_positive_int32(format_gen, "format generation")
+    _validate_digests(db_digest, bin_digest, ids_digest)
+    pack_bytes = canonical_pack.encode("ascii")
+    return (
+        DOMAIN_V2
+        + struct.pack(">B", len(pack_bytes))
+        + pack_bytes
+        + struct.pack(">II", version, fmt_gen)
+        + db_digest
+        + bin_digest
+        + ids_digest
+    )
+
+
+def build_message_legacy_v1(
+    version: int,
+    db_digest: bytes,
+    bin_digest: bytes,
+    ids_digest: bytes,
+) -> bytes:
+    """Legacy ``miror.content.v1`` message strictly for local-only 0.17 baseline checks."""
+    checked_version = _validate_positive_int32(version, "content version")
+    _validate_digests(db_digest, bin_digest, ids_digest)
+    return DOMAIN_V1 + struct.pack(">I", checked_version) + db_digest + bin_digest + ids_digest
+
+
+def build_message(
+    version: int,
+    db_digest: bytes,
+    bin_digest: bytes,
+    ids_digest: bytes,
+    *,
+    pack_id: str = DEFAULT_PACK_ID,
+    format_gen: int = CURRENT_FORMAT_GEN,
+) -> bytes:
+    return build_message_v2(pack_id, version, format_gen, db_digest, bin_digest, ids_digest)
+
+
+def release_message(
+    release_dir: Path,
+    version: int,
+    *,
+    pack_id: str = DEFAULT_PACK_ID,
+    format_gen: int = CURRENT_FORMAT_GEN,
+) -> bytes:
+    """Builds the signed v2 message for a release directory, ignoring any existing signature."""
     directory = Path(release_dir)
     for name in RELEASE_FILES:
         if not (directory / name).is_file():
             raise ContentSignatureError(f"release is missing {name}")
     body, _ = split_signature((directory / INDEX_IDS).read_bytes())
-    return build_message(
+    return build_message_v2(
+        pack_id,
         version,
+        format_gen,
         sha256_file(directory / CARDS_DB),
         sha256_file(directory / INDEX_BIN),
         hashlib.sha256(body).digest(),
@@ -234,44 +327,107 @@ def generate_keypair() -> tuple[str, str]:
 # -------------------------------------------------------------------- sign and verify
 
 
-def format_signature_line(key_id: str, signature: bytes) -> str:
+def format_signature_line_v2(
+    key_id: str,
+    pack_id: str,
+    pack_version: int,
+    format_gen: int,
+    signature: bytes,
+) -> str:
     if not key_id or any(character.isspace() for character in key_id):
         raise ContentSignatureError("key id must be non-empty and contain no whitespace")
-    return f"#{SIGNATURE_TAG} {key_id} {base64.b64encode(signature).decode('ascii')}"
+    canonical_pack = validate_pack_id(pack_id)
+    checked_version = _validate_positive_int32(pack_version, "pack version")
+    checked_format = _validate_positive_int32(format_gen, "format generation")
+    encoded = base64.b64encode(signature).decode("ascii")
+    return f"#{SIGNATURE_TAG_V2} {key_id} {canonical_pack} {checked_version} {checked_format} {encoded}"
 
 
-def parse_signature_line(line: str) -> tuple[str, bytes]:
+def format_signature_line(
+    key_id: str,
+    signature: bytes,
+    *,
+    pack_id: str = DEFAULT_PACK_ID,
+    pack_version: int = 1,
+    format_gen: int = CURRENT_FORMAT_GEN,
+) -> str:
+    return format_signature_line_v2(key_id, pack_id, pack_version, format_gen, signature)
+
+
+def parse_signature_line_v2(line: str) -> ParsedSignatureV2:
     parts = line.strip().split()
-    if len(parts) != 3:
-        raise ContentSignatureError(f"malformed signature line: {line!r}")
-    tag, key_id, encoded = parts
-    if tag != f"#{SIGNATURE_TAG}":
+    if len(parts) != 6:
+        raise ContentSignatureError(f"malformed v2 signature line: {line!r}")
+    tag, key_id, raw_pack_id, raw_version, raw_format_gen, encoded = parts
+    if tag != f"#{SIGNATURE_TAG_V2}":
         raise ContentSignatureError(f"unsupported signature tag: {tag}")
+    if not key_id:
+        raise ContentSignatureError("signature key id is empty")
+    pack_id = validate_pack_id(raw_pack_id)
+    pack_version = _parse_canonical_int32(raw_version, "pack version")
+    format_gen = _parse_canonical_int32(raw_format_gen, "format generation")
     try:
         signature = base64.b64decode(encoded, validate=True)
-    except Exception as exc:  # noqa: BLE001 - any decode failure is the same outcome
+    except Exception as exc:  # noqa: BLE001
         raise ContentSignatureError("signature is not valid base64") from exc
+    if not signature:
+        raise ContentSignatureError("decoded signature is empty")
+    return ParsedSignatureV2(
+        key_id=key_id,
+        pack_id=pack_id,
+        pack_version=pack_version,
+        format_gen=format_gen,
+        signature=signature,
+    )
+
+
+def _parse_signature_line_legacy_v1(line: str) -> tuple[str, bytes]:
+    parts = line.strip().split()
+    if len(parts) != 3:
+        raise ContentSignatureError(f"malformed v1 signature line: {line!r}")
+    tag, key_id, encoded = parts
+    if tag != f"#{SIGNATURE_TAG_V1}":
+        raise ContentSignatureError(f"unsupported legacy v1 signature tag: {tag}")
+    try:
+        signature = base64.b64decode(encoded, validate=True)
+    except Exception as exc:  # noqa: BLE001
+        raise ContentSignatureError("signature is not valid base64") from exc
+    if not signature:
+        raise ContentSignatureError("decoded signature is empty")
     return key_id, signature
 
 
-def sign_release(release_dir: Path, version: int, private_pem: bytes | str, key_id: str) -> str:
-    """Signs a release in place, appending the signature line to the ids file.
+def sign_release(
+    release_dir: Path,
+    version: int,
+    private_pem: bytes | str,
+    key_id: str,
+    *,
+    pack_id: str = DEFAULT_PACK_ID,
+    format_gen: int = CURRENT_FORMAT_GEN,
+) -> str:
+    """Signs a pack release in place with ``#miror-sig-v2``.
 
     Re-signing an already-signed release replaces the existing line rather than stacking
     a second one, so this is safe to re-run.
     """
     directory = Path(release_dir)
+    for name in RELEASE_FILES:
+        if not (directory / name).is_file():
+            raise ContentSignatureError(f"release is missing {name}")
     ids_path = directory / INDEX_IDS
     body, _ = split_signature(ids_path.read_bytes())
 
-    message = build_message(
+    message = build_message_v2(
+        pack_id,
         version,
+        format_gen,
         sha256_file(directory / CARDS_DB),
         sha256_file(directory / INDEX_BIN),
         hashlib.sha256(body).digest(),
     )
     signature = load_private_key(private_pem).sign(message, ec.ECDSA(hashes.SHA256()))
-    line = format_signature_line(key_id, signature)
+    line = format_signature_line_v2(key_id, pack_id, version, format_gen, signature)
 
     # Written body-first so a crash mid-write cannot leave a file whose signature does
     # not describe the bytes above it.
@@ -279,12 +435,19 @@ def sign_release(release_dir: Path, version: int, private_pem: bytes | str, key_
     return line
 
 
-def verify_release(release_dir: Path, version: int, public_keys: dict[str, str]) -> str:
-    """Verifies a signed release. Returns the key id used, or raises.
+def verify_release(
+    release_dir: Path,
+    version: int,
+    public_keys: dict[str, str],
+    *,
+    pack_id: str = DEFAULT_PACK_ID,
+    format_gen: int = CURRENT_FORMAT_GEN,
+) -> str:
+    """Verifies a ``#miror-sig-v2`` signed pack release. Returns the key id used, or raises."""
+    expected_pack = validate_pack_id(pack_id)
+    expected_version = _validate_positive_int32(version, "pack version")
+    expected_format = _validate_positive_int32(format_gen, "format generation")
 
-    ``public_keys`` maps key id to PEM. Multiple entries are supported so a key can be
-    rotated: ship the new key in the app first, then start signing with it.
-    """
     directory = Path(release_dir)
     for name in RELEASE_FILES:
         if not (directory / name).is_file():
@@ -294,13 +457,67 @@ def verify_release(release_dir: Path, version: int, public_keys: dict[str, str])
     if signature_line is None:
         raise ContentSignatureError("release carries no signature line")
 
-    key_id, signature = parse_signature_line(signature_line)
+    parsed = parse_signature_line_v2(signature_line)
+    if parsed.pack_id != expected_pack:
+        raise ContentSignatureError(
+            f"signature pack_id mismatch: signed for {parsed.pack_id!r}, expected {expected_pack!r}"
+        )
+    if parsed.pack_version != expected_version:
+        raise ContentSignatureError(
+            f"signature pack_version mismatch: signed for v{parsed.pack_version}, expected v{expected_version}"
+        )
+    if parsed.format_gen != expected_format:
+        raise ContentSignatureError(
+            f"signature format_gen mismatch: signed for gen {parsed.format_gen}, expected gen {expected_format}"
+        )
+
+    pem = public_keys.get(parsed.key_id)
+    if pem is None:
+        raise ContentSignatureError(f"signature uses unknown key id {parsed.key_id!r}")
+
+    message = build_message_v2(
+        expected_pack,
+        expected_version,
+        expected_format,
+        sha256_file(directory / CARDS_DB),
+        sha256_file(directory / INDEX_BIN),
+        hashlib.sha256(body).digest(),
+    )
+    try:
+        load_public_key(pem).verify(parsed.signature, message, ec.ECDSA(hashes.SHA256()))
+    except InvalidSignature as exc:
+        raise ContentSignatureError(
+            f"signature does not match these files for {expected_pack} v{expected_version} gen={expected_format}"
+        ) from exc
+    return parsed.key_id
+
+
+def verify_legacy_v1_local_only(
+    release_dir: Path,
+    version: int,
+    public_keys: dict[str, str],
+) -> str:
+    """Strictly local-only ``#miror-sig-v1`` check for on-disk 0.17 baseline/adoption.
+
+    Must NEVER be used to accept content received over network OTA or Miror Link relay.
+    """
+    expected_version = _validate_positive_int32(version, "content version")
+    directory = Path(release_dir)
+    for name in RELEASE_FILES:
+        if not (directory / name).is_file():
+            raise ContentSignatureError(f"release is missing {name}")
+
+    body, signature_line = split_signature((directory / INDEX_IDS).read_bytes())
+    if signature_line is None:
+        raise ContentSignatureError("release carries no signature line")
+
+    key_id, signature = _parse_signature_line_legacy_v1(signature_line)
     pem = public_keys.get(key_id)
     if pem is None:
         raise ContentSignatureError(f"signature uses unknown key id {key_id!r}")
 
-    message = build_message(
-        version,
+    message = build_message_legacy_v1(
+        expected_version,
         sha256_file(directory / CARDS_DB),
         sha256_file(directory / INDEX_BIN),
         hashlib.sha256(body).digest(),
@@ -309,6 +526,6 @@ def verify_release(release_dir: Path, version: int, public_keys: dict[str, str])
         load_public_key(pem).verify(signature, message, ec.ECDSA(hashes.SHA256()))
     except InvalidSignature as exc:
         raise ContentSignatureError(
-            "signature does not match these files at this version"
+            "legacy v1 signature does not match these files at this version"
         ) from exc
     return key_id

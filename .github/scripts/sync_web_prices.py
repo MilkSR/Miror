@@ -28,6 +28,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -38,6 +39,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -49,8 +51,9 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from sync_web_catalog import (
-    CLASSIC_NUMBERS, KEY_OWNER, OUTPUT, PRICE_KEYS, USD_KEYS, add_product,
-    candidate_remote_ids, detail_tags, detailed_eur, detailed_usd, tag_part,
+    CLASSIC_NUMBERS, FILES as PACK_FILES, KEY_OWNER, OUTPUT, PRICE_KEYS, USD_KEYS, add_product,
+    candidate_remote_ids, detail_tags, detailed_eur, detailed_usd, parse_pack_tag,
+    read_content_meta_set_id_map, tag_part, verify_release,
 )
 
 
@@ -70,6 +73,13 @@ MIN_MTG_CARDS = 50_000
 CREATED_AT_RE = re.compile(rb'"createdAt"\s*:\s*"([^"]+)"')
 SOURCES_RE = re.compile(rb'"sources"\s*:\s*(\{[^{}]*\})')
 V2_SCHEMA = 2
+V3_SCHEMA = 3
+FX_SCHEMA = 1
+PER_GAME_MANIFEST_SCHEMA = 1
+PER_GAME_ROOT_KEYS = [
+    "schemaVersion", "game", "packTag", "packVersion", "packDbSha256",
+    "sources", "updated", "coverage", "generatedAt", "d7Window", "fx", "cards",
+]
 # The watcher reads only this many bytes of prices-v2.json to compare upstream timestamps.
 SOURCES_PREFIX_BYTES = 576  # Must fit the watcher's bytes=0-575 probe.
 MTG_USD_FIELDS = ("marketPrice", "lowPrice", "directLowPrice")
@@ -963,6 +973,113 @@ def mtg_pack_entry(manifest):
     return None
 
 
+def pokemon_pack_entry(manifest):
+    """Return (tag, version, cards.db entry, all_file_entries) for the published pokemon pack, or None."""
+    pack = (manifest.get("packs") or {}).get("pokemon") if isinstance(manifest, dict) else None
+    if not isinstance(pack, dict):
+        return None
+    files = [e for e in (pack.get("files") or []) if isinstance(e, dict)]
+    by_name = {e.get("name"): e for e in files if e.get("name")}
+    entry = by_name.get("cards.db")
+    if not entry:
+        return None
+    if not re.fullmatch(r"[0-9a-f]{64}", str(entry.get("rawSha256", "")).lower()):
+        raise ValueError("Invalid pokemon cards.db digest in packs-manifest.json")
+    tag = str(pack.get("tag") or f"pokemon-v{pack.get('version')}")
+    _, version = parse_pack_tag(tag, expected_pack_id="pokemon")
+    return tag, version, entry, by_name
+
+
+@dataclass
+class PokemonSource:
+    pack: str
+    version: int
+    db_sha256: str
+    db_path: Path | None = None
+    entry: dict | None = None
+    file_entries: dict | None = None
+
+
+def pokemon_source(args):
+    db = getattr(args, "pokemon_pack_db", None)
+    if db:
+        path = Path(db)
+        tag = getattr(args, "pokemon_pack", None)
+        if tag:
+            _, version = parse_pack_tag(tag, expected_pack_id="pokemon")
+        else:
+            version = 15
+            tag = f"pokemon-v{version}"
+        return PokemonSource(pack=tag, version=version, db_sha256=file_sha256(path), db_path=path)
+    manifest_path = getattr(args, "packs_manifest", None)
+    if not manifest_path or not Path(manifest_path).is_file():
+        return None
+    found = pokemon_pack_entry(json.loads(Path(manifest_path).read_bytes()))
+    if found is None:
+        return None
+    tag, version, entry, by_name = found
+    return PokemonSource(
+        pack=tag, version=version, db_sha256=entry["rawSha256"].lower(),
+        entry=entry, file_entries=by_name,
+    )
+
+
+def _overlay_pokemon_from_db(db_path, base_catalog, source):
+    """Union new pokemon-v15+ cards and content_meta.set_id_map_json into a copy of catalog."""
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro&immutable=1"
+    merged_sets = dict(base_catalog.get("sets") or {})
+    merged_map = dict(base_catalog.get("setIdMap") or {})
+    merged_cards = dict(base_catalog.get("cards") or {})
+    added = 0
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db_map = read_content_meta_set_id_map(db)
+        if db_map:
+            merged_map.update(db_map)
+        for row in db.execute(
+            "SELECT id, name, number, setId, setName, releaseDate, printedTotal, smallImage, largeImage FROM cards"
+        ):
+            card_id = row["id"]
+            set_id = row["setId"]
+            if set_id and set_id not in merged_sets:
+                merged_sets[set_id] = [row["setName"], row["releaseDate"], row["printedTotal"]]
+            if card_id not in merged_cards:
+                merged_cards[card_id] = [
+                    row["name"], row["number"], set_id, 0,
+                    row["smallImage"] or "", row["largeImage"] or "", {},
+                ]
+                added += 1
+    out = dict(base_catalog)
+    out["contentVersion"] = max(int(base_catalog.get("contentVersion", 0)), int(source.version))
+    out["sets"] = merged_sets
+    out["setIdMap"] = merged_map
+    out["cards"] = merged_cards
+    print(f"Pokemon pack {source.pack}: merged {added:,} new cards, {len(merged_map)} setIdMap entries", flush=True)
+    return out
+
+
+def load_pokemon_pack_catalog(source, base_catalog):
+    """Verify and union a signed pokemon-v<N> pack into the catalog used for pricing."""
+    if source.db_path is not None:
+        release_dir = source.db_path.parent
+        if all((release_dir / name).is_file() for name in PACK_FILES):
+            verify_release(release_dir, source.version, pack_id="pokemon", format_gen=1)
+        return _overlay_pokemon_from_db(source.db_path, base_catalog, source)
+    with tempfile.TemporaryDirectory(prefix="miror-pokemon-") as temp:
+        release_dir = Path(temp)
+        by_name = source.file_entries or {}
+        for name in PACK_FILES:
+            entry = by_name.get(name)
+            if not entry:
+                raise ValueError(f"Pokemon pack {source.pack} missing manifest file entry {name} for sig-v2 verification")
+            if not re.fullmatch(r"[0-9a-f]{64}", str(entry.get("rawSha256", "")).lower()):
+                raise ValueError(f"Invalid digest for {source.pack}/{name} in packs-manifest.json")
+            fetch_pack_cards_db(entry, release_dir / name)
+        verify_release(release_dir, source.version, pack_id="pokemon", format_gen=1)
+        return _overlay_pokemon_from_db(release_dir / "cards.db", base_catalog, source)
+
+
 @dataclass
 class MtgSource:
     pack: str
@@ -1275,9 +1392,12 @@ class Upstream:
     previous_v2: dict | None = None
     v2_identical: bool = False
     errors: list = field(default_factory=list)
+    pokemon: PokemonSource | None = None
 
     def v2_sources(self):
         sources = dict(self.snapshot["sources"])
+        if self.pokemon is not None:
+            sources["pokemonPack"] = self.pokemon.pack
         if self.mtg is not None and self.mtg_created:
             sources.update(cardmarketMtgCreatedAt=self.mtg_created, mtgPack=self.mtg.pack,
                            mtgCardsDbSha256=self.mtg.db_sha256)
@@ -1289,6 +1409,10 @@ def inspect_upstream(args, repo=None):
     catalog = json.loads(catalog_bytes)
     if catalog.get("priceScale") != 100 or catalog.get("priceKeys") != PRICE_KEYS:
         raise ValueError("Unsupported catalog price encoding")
+    pokemon = pokemon_source(args)
+    if pokemon is not None:
+        catalog = load_pokemon_pack_catalog(pokemon, catalog)
+        catalog_bytes = json.dumps(catalog, separators=(",", ":"), sort_keys=True).encode("utf-8")
     mtg = mtg_source(args)
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_commit = pool.submit(
@@ -1330,7 +1454,7 @@ def inspect_upstream(args, repo=None):
             raise ValueError(f"Regressed {key}: {sources[key]} predates {previous['sources'][key]}")
     catalog_hash = hashlib.sha256(catalog_bytes).hexdigest()[:16]
     up = Upstream(catalog, catalog_hash, snapshot, previous, identical, preloaded_guide, mtg,
-                  mtg_created, preloaded_mtg_guide)
+                  mtg_created, preloaded_mtg_guide, pokemon=pokemon)
     up.previous_v2 = previous_snapshot_v2(getattr(args, "previous_prices_v2", None))
     if up.previous_v2 is not None:
         published_mtg = up.previous_v2["sources"].get("cardmarketMtgCreatedAt")
@@ -1488,8 +1612,15 @@ def assemble_v2(up, sources, games, deltas, windows, fx=None, now=None):
     meta = {}
     for game, (rows, dates) in games.items():
         coverage = market_coverage(rows)
-        meta[game] = {"updated": dict(dates), "cards": len(rows),
-                      "usdCards": coverage["USD"], "eurCards": coverage["EUR"]}
+        pack_tag, pack_version, _ = _pack_meta_for_game(up, game)
+        meta[game] = {
+            "updated": dict(dates),
+            "cards": len(rows),
+            "usdCards": coverage["USD"],
+            "eurCards": coverage["EUR"],
+            "packTag": pack_tag,
+            "packVersion": pack_version,
+        }
     snapshot = {
         "schemaVersion": V2_SCHEMA,
         "contentVersion": up.catalog["contentVersion"],
@@ -1502,6 +1633,145 @@ def assemble_v2(up, sources, games, deltas, windows, fx=None, now=None):
         "cards": cards,
     }
     return snapshot
+
+
+def _pack_meta_for_game(up, game):
+    if game == "pokemon" and up.pokemon is not None:
+        return up.pokemon.pack, up.pokemon.version, up.pokemon.db_sha256
+    if game == "mtg" and up.mtg is not None:
+        match = re.search(r"-v([1-9][0-9]*)$", up.mtg.pack)
+        version = int(match.group(1)) if match else 1
+        return up.mtg.pack, version, up.mtg.db_sha256
+    fallback_version = int(up.catalog.get("contentVersion", 1))
+    return f"{game}-v{fallback_version}", fallback_version, None
+
+
+def verify_per_game_feeds(per_game_dir, min_cards=None):
+    """Validate Contract 2 per-game decoupled daily price feeds."""
+    min_cards = min_cards or {}
+    root = Path(per_game_dir)
+    fx_doc = json.loads((root / "fx.json").read_bytes())
+    if fx_doc.get("schemaVersion") != FX_SCHEMA or not valid_fx(fx_doc.get("fx")):
+        raise ValueError("Invalid prices/fx.json")
+    if fx_doc.get("updated") != fx_doc["fx"]["updated"]:
+        raise ValueError("prices/fx.json updated mismatch")
+    manifest = json.loads((root / "manifest.json").read_bytes())
+    if manifest.get("schemaVersion") != PER_GAME_MANIFEST_SCHEMA:
+        raise ValueError("Invalid prices/manifest.json schemaVersion")
+    if manifest.get("fxUpdated") != fx_doc["updated"]:
+        raise ValueError("prices/manifest.json fxUpdated mismatch")
+    games_meta = manifest.get("games")
+    if not isinstance(games_meta, dict) or not games_meta:
+        raise ValueError("prices/manifest.json missing games")
+    for game, entry in games_meta.items():
+        rel_path = f"prices/{game}/prices-v1.json"
+        if entry.get("path") != rel_path:
+            raise ValueError(f"Unexpected path for {game}: {entry.get('path')!r}")
+        feed_path = root / game / "prices-v1.json"
+        feed = json.loads(feed_path.read_bytes())
+        if list(feed) != PER_GAME_ROOT_KEYS:
+            raise ValueError(f"Unexpected key order in {rel_path}: {list(feed)}")
+        if feed["schemaVersion"] != V3_SCHEMA or feed["game"] != game:
+            raise ValueError(f"Invalid header in {rel_path}")
+        if not isinstance(feed["sources"], dict) or not all(isinstance(v, str) and v for v in feed["sources"].values()):
+            raise ValueError(f"Invalid flat sources in {rel_path}")
+        if not isinstance(feed["updated"], dict) or set(feed["updated"]) != {"USD", "EUR"} or not all(map(valid_day, feed["updated"].values())):
+            raise ValueError(f"Invalid updated dates in {rel_path}")
+        if feed["packDbSha256"] is not None and not re.fullmatch(r"[0-9a-f]{64}", feed["packDbSha256"]):
+            raise ValueError(f"Invalid packDbSha256 in {rel_path}")
+        cards = feed["cards"]
+        if not isinstance(cards, dict) or len(cards) < min_cards.get(game, 1):
+            raise ValueError(f"Insufficient cards in {rel_path}: {len(cards) if isinstance(cards, dict) else 'invalid'}")
+        for card_id, row in cards.items():
+            if not valid_price_data(row, v2=True):
+                raise ValueError(f"Invalid row {card_id} in {rel_path}")
+        cov = market_coverage(cards)
+        if feed["coverage"] != {"cards": len(cards), "usdCards": cov["USD"], "eurCards": cov["EUR"]}:
+            raise ValueError(f"Coverage mismatch in {rel_path}")
+        for k in ("cards", "usdCards", "eurCards"):
+            if entry.get(k) != feed["coverage"][k]:
+                raise ValueError(f"Manifest {game}.{k} mismatch")
+        if entry.get("packTag") != feed["packTag"] or entry.get("packVersion") != feed["packVersion"]:
+            raise ValueError(f"Manifest {game} pack metadata mismatch")
+    return True
+
+
+def emit_per_game_feeds(per_game_dir, up, sources, games, deltas, windows, fx, now=None,
+                        preserve_games=None):
+    """Emit Contract 2 decoupled daily feeds: fx.json, manifest.json, <game>/prices-v1.json.
+
+    When a sibling game (e.g. mtg) fails, ``preserve_games`` retains its prior manifest entry
+    (and leaves its existing ``prices/<game>/prices-v1.json`` untouched if present on disk).
+    """
+    root = Path(per_game_dir)
+    stamp = (now or datetime.now(timezone.utc)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    fx_block = fx if valid_fx(fx) else FX_SEED
+    fx_doc = {"schemaVersion": FX_SCHEMA, "updated": fx_block["updated"], "fx": fx_block}
+    atomic_write(root / "fx.json", json.dumps(fx_doc, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+
+    manifest_games = {}
+    for game, (rows, dates) in games.items():
+        pack_tag, pack_version, pack_sha = _pack_meta_for_game(up, game)
+        coverage = market_coverage(rows)
+        cov_obj = {"cards": len(rows), "usdCards": coverage["USD"], "eurCards": coverage["EUR"]}
+        game_cards = {}
+        for card_id, row in rows.items():
+            out = dict(row)
+            if card_id in deltas:
+                out["d7"] = list(deltas[card_id])
+            game_cards[card_id] = out
+        game_sources = {
+            k: v for k, v in sources.items()
+            if isinstance(v, str) and v and (
+                (game == "pokemon" and k in ("tcgcsvUpdated", "cardmarketCreatedAt", "tcgdexCommit", "pokemonPack"))
+                or (game == "mtg" and k in ("tcgcsvUpdated", "cardmarketMtgCreatedAt", "mtgPack", "mtgCardsDbSha256"))
+                or (game not in ("pokemon", "mtg"))
+            )
+        }
+        game_window = (windows or {}).get(game) or {"USD": None, "EUR": None}
+        # Metadata keys strictly precede "cards" for streaming DailyPriceStream.
+        feed = {
+            "schemaVersion": V3_SCHEMA,
+            "game": game,
+            "packTag": pack_tag,
+            "packVersion": pack_version,
+            "packDbSha256": pack_sha,
+            "sources": game_sources,
+            "updated": dict(dates),
+            "coverage": cov_obj,
+            "generatedAt": stamp,
+            "d7Window": dict(game_window),
+            "fx": fx_block,
+            "cards": game_cards,
+        }
+        raw = json.dumps(feed, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        atomic_write(root / game / "prices-v1.json", raw)
+        manifest_games[game] = {
+            "path": f"prices/{game}/prices-v1.json",
+            "updated": dict(dates),
+            "packTag": pack_tag,
+            "packVersion": pack_version,
+            "packDbSha256": pack_sha,
+            "cards": cov_obj["cards"],
+            "usdCards": cov_obj["usdCards"],
+            "eurCards": cov_obj["eurCards"],
+        }
+
+    if preserve_games:
+        for game, entry in preserve_games.items():
+            if game not in manifest_games and isinstance(entry, dict):
+                manifest_games[game] = dict(entry)
+
+    manifest = {
+        "schemaVersion": PER_GAME_MANIFEST_SCHEMA,
+        "generatedAt": stamp,
+        "fxUpdated": fx_block["updated"],
+        "games": manifest_games,
+    }
+    atomic_write(root / "manifest.json", json.dumps(manifest, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+    # Validate every emitted game (and preserved games whose feed file exists locally).
+    verify_per_game_feeds(root)
+    return manifest
 
 
 def build_mtg(up, cache_dir, refetch, profile, pool):
@@ -1644,11 +1914,12 @@ def sync(args, repo=None):
 
     v2_written = False
     output_v2 = getattr(args, "output_v2", None)
+    per_game_dir = getattr(args, "per_game_dir", None)
+    history_dir = getattr(args, "history_dir", None) or (Path(output_v2).parent / "history" if output_v2 else None)
     if output_v2 and not errors:
         games = {"pokemon": (up.snapshot["cards"], dict(up.snapshot["updated"]))}
         if mtg_cards is not None:
             games["mtg"] = (mtg_cards, mtg_dates)
-        history_dir = getattr(args, "history_dir", None) or Path(output_v2).parent / "history"
         prepare_history(getattr(args, "history_source", None), history_dir,
                         seeds=[s for s in (up.previous_v2, up.previous) if s])
         deltas, windows = profile.run("d7", compute_d7, games, history_dir)
@@ -1662,12 +1933,38 @@ def sync(args, repo=None):
         print(f"prices-v2.json: {len(v2['cards']):,} cards, {len(raw_v2):,} bytes, "
               f"{len(gzip.compress(raw_v2, compresslevel=6, mtime=0)):,} bytes gzip -6, "
               f"{len(deltas):,} d7 rows, coverage {coverage}")
+        if per_game_dir:
+            profile.run("per_game.emit", emit_per_game_feeds, per_game_dir, up, up.v2_sources(), games, deltas, windows, fx)
+            print(f"Per-game feeds written to {per_game_dir}")
         game_dates = {game: dates for game, (_, dates) in games.items()}
     else:
         game_dates = {"pokemon": dict(up.snapshot["updated"])}
         if up.previous_v2 is not None:
             game_dates.update({g: m["updated"] for g, m in (up.previous_v2.get("games") or {}).items()
                                if g != "pokemon" and isinstance(m, dict)})
+        # MTG (or combined) failure must NOT block fresh Pokemon per-game feed emission.
+        if per_game_dir:
+            poke_games = {"pokemon": (up.snapshot["cards"], dict(up.snapshot["updated"]))}
+            poke_history_dir = history_dir or Path(per_game_dir).parent / "history"
+            prepare_history(getattr(args, "history_source", None), poke_history_dir,
+                            seeds=[s for s in (up.previous_v2, up.previous) if s])
+            poke_deltas, poke_windows = profile.run("d7.pokemon", compute_d7, poke_games, poke_history_dir)
+            fx = profile.run("ecb", fetch_fx, up.previous_v2)
+            preserve_games = {}
+            prior_manifest_path = Path(per_game_dir) / "manifest.json"
+            if prior_manifest_path.is_file():
+                try:
+                    prior_manifest = json.loads(prior_manifest_path.read_bytes())
+                    for g, entry in (prior_manifest.get("games") or {}).items():
+                        if g != "pokemon" and isinstance(entry, dict) and (Path(per_game_dir) / g / "prices-v1.json").is_file():
+                            preserve_games[g] = entry
+                except (OSError, ValueError):
+                    pass
+            profile.run(
+                "per_game.emit", emit_per_game_feeds, per_game_dir, up, up.v2_sources(),
+                poke_games, poke_deltas, poke_windows, fx, preserve_games=preserve_games,
+            )
+            print(f"Per-game Pokemon feed written to {per_game_dir} (preserved: {sorted(preserve_games)})")
 
     ck_refreshed = False
     if output_v2:
@@ -1761,7 +2058,10 @@ def main():
     parser.add_argument("--history-dir", type=Path, help="Output history/ directory (default: next to prices-v2.json)")
     parser.add_argument("--ck-source", type=Path, help="Published Card Kingdom URL shard directory to carry forward")
     parser.add_argument("--ck-dir", type=Path, help="Output Card Kingdom URL shard directory (default: next to prices-v2.json)")
-    parser.add_argument("--packs-manifest", type=Path, help="packs-manifest.json naming the staged mtg cards.db")
+    parser.add_argument("--packs-manifest", type=Path, help="packs-manifest.json naming staged pokemon/mtg cards.db")
+    parser.add_argument("--pokemon-pack-db", type=Path, help="Local pokemon pack cards.db (overrides --packs-manifest)")
+    parser.add_argument("--pokemon-pack", help="Pack tag recorded for --pokemon-pack-db (e.g. pokemon-v15)")
+    parser.add_argument("--per-game-dir", type=Path, help="Output directory for Contract 2 per-game feeds (prices/)")
     parser.add_argument("--mtg-cards-db", type=Path, help="Local mtg cards.db (overrides --packs-manifest)")
     parser.add_argument("--mtg-pack", help="Pack tag recorded for --mtg-cards-db")
     parser.add_argument("--tcgdex-repo", type=Path, help="Reuse a local cards-database checkout")
@@ -1808,6 +2108,7 @@ def main():
             "mtg_usd_key": f"usd-mtg-{cache_token(sources['tcgcsvUpdated'])}" if up.mtg else "",
             "mtg_eur_key": f"eur-mtg-{cache_token(up.mtg_created)}" if up.mtg and up.mtg_created else "",
             "mtg_map_key": up.mtg.map_key if up.mtg else "",
+            "pokemon_pack": up.pokemon.pack if up.pokemon else "",
         }
         if not changed:
             published = up.previous_v2 or up.previous

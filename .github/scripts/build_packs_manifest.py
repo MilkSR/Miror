@@ -239,6 +239,7 @@ def build_packs_manifest(
     generated_at: str | None = None,
     public_keys: Mapping[str, bytes | str] | None = None,
     copy_raw_to_staging: bool = False,
+    retain_existing_manifest: Path | None = None,
 ) -> dict[str, Any]:
     if not 1 <= len(release_dirs) <= 64:
         raise ManifestBuildError("between 1 and 64 pack release directories are required")
@@ -251,6 +252,22 @@ def build_packs_manifest(
         if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.query or parts.fragment:
             raise ManifestBuildError(f"expected an HTTPS origin or path without credentials, query or fragment: {url!r}")
     packs_out: dict[str, Any] = {}
+    retained_prior: dict[str, Any] = {}
+    if retain_existing_manifest is not None:
+        prior_path = retain_existing_manifest.expanduser().resolve()
+        if not prior_path.is_file() or prior_path.stat().st_size > MAX_MANIFEST_BYTES:
+            raise ManifestBuildError(f"missing or oversized retained manifest: {prior_path}")
+        try:
+            prior_doc = json.loads(prior_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ManifestBuildError(f"invalid retained manifest JSON: {prior_path}") from exc
+        if (
+            not isinstance(prior_doc, dict)
+            or prior_doc.get("schemaVersion") != 1
+            or not isinstance(prior_doc.get("packs"), dict)
+        ):
+            raise ManifestBuildError(f"invalid retained manifest schema: {prior_path}")
+        retained_prior = {str(k): v for k, v in prior_doc["packs"].items()}
 
     for raw_dir in release_dirs:
         info = inspect_and_verify_pack(raw_dir, public_keys=public_keys)
@@ -341,6 +358,10 @@ def build_packs_manifest(
             "files": files_entries,
         }
 
+    for prior_pack_id, prior_entry in retained_prior.items():
+        if prior_pack_id not in packs_out:
+            packs_out[prior_pack_id] = prior_entry
+
     stamp = generated_at or dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     manifest: dict[str, Any] = {
         "schemaVersion": 1,
@@ -401,6 +422,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--prices-primary-url", help="Defaults to <primary-base-url>/prices/prices.json")
     parser.add_argument("--prices-fallback-url", default=DEFAULT_PRICES_FALLBACK_URL)
     parser.add_argument("--manifest-fallback-url", default=DEFAULT_MANIFEST_FALLBACK_URL)
+    parser.add_argument(
+        "--retain-existing-manifest",
+        type=Path,
+        default=None,
+        help="Optional prior packs-manifest.json whose unchanged games are preserved.",
+    )
     parser.add_argument("--copy-raw-to-staging", action="store_true")
     return parser.parse_args(argv)
 
@@ -418,6 +445,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             prices_fallback_url=args.prices_fallback_url,
             manifest_fallback_url=args.manifest_fallback_url,
             copy_raw_to_staging=args.copy_raw_to_staging,
+            retain_existing_manifest=args.retain_existing_manifest,
         )
     except (ManifestBuildError, content_signature.ContentSignatureError, OSError, ValueError, sqlite3.Error) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)

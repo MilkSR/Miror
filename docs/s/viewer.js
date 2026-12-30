@@ -932,14 +932,24 @@
   }
 
   async function fetchPriceSnapshot(url, attempts, cacheResult = false) {
+    const resolveSetIdAlias = (setId, setIdMap) => (setIdMap && setIdMap[setId]) || setId
+    const validCatalogImageEntry = value => value === '' || typeof value === 'string' || (Number.isInteger(value) && value >= 0)
     const delivery = globalThis.MirorDualOrigin
     if (cacheResult && delivery) {
       let snapshot
-      const result = await delivery.fetchJsonWithFallback([
+      const urls = [
+        ...(delivery.buildPerGamePriceUrls ? delivery.buildPerGamePriceUrls('pokemon') : []),
         ...delivery.buildPricesV2Urls(), delivery.buildPriceUrls()[0], url
-      ], {
+      ]
+      const result = await delivery.fetchJsonWithFallback(urls, {
         validate(data) {
           snapshot = MirorCurrency.viewerSnapshot(data, priceSnapshot)
+          if (data && data.setIdMap && snapshot && snapshot.cards) {
+            snapshot.setIdAlias = id => resolveSetIdAlias(id, data.setIdMap)
+          }
+          if (data && data.cards && data.schemaVersion === 1 && Object.values(data.cards).some(r => Array.isArray(r) && !validCatalogImageEntry(r[4]))) {
+            return false
+          }
           return validPriceSnapshot(snapshot) && isFresherOrEqual(snapshot, priceSnapshot)
         }
       })

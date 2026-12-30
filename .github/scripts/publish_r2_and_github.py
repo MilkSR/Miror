@@ -140,6 +140,28 @@ def _upload(path: Path, key: str, immutable: bool = False) -> dict:
     }
 
 
+def _pack_matches_prior(pack: dict[str, Any], prior_pack: dict[str, Any]) -> bool:
+    keys = ("packId", "tag", "version", "formatGen", "signatureKeyId", "cardCount", "galleryRowCount")
+    if any(pack.get(k) != prior_pack.get(k) for k in keys):
+        return False
+    def _file_sig(entry: dict[str, Any]) -> list[tuple[Any, ...]]:
+        return sorted(
+            (
+                item.get("name"),
+                item.get("rawBytes"),
+                item.get("rawSha256"),
+                item.get("transferEncoding"),
+                item.get("transferName"),
+                item.get("transferBytes"),
+                item.get("transferSha256"),
+                item.get("primaryUrl"),
+                item.get("fallbackUrl"),
+            )
+            for item in entry.get("files", [])
+        )
+    return _file_sig(pack) == _file_sig(prior_pack)
+
+
 def build_publish_plan(
     *,
     manifest_path: Path,
@@ -148,6 +170,7 @@ def build_publish_plan(
     r2_endpoint_url: str,
     github_repo: str = "MilkSR/Miror",
     prices_json_path: Path | None = None,
+    retain_existing_manifest: Path | None = None,
 ) -> dict[str, Any]:
     manifest_file = manifest_path.expanduser().resolve()
     staging = staging_root.expanduser().resolve()
@@ -170,11 +193,42 @@ def build_publish_plan(
             and origin["pricesFallbackUrl"] == f"https://raw.githubusercontent.com/{github_repo}/web-prices/prices.json"
             and origin["manifestFallbackUrl"] == f"https://raw.githubusercontent.com/{github_repo}/web-prices/packs-manifest.json",
             "manifest origins do not match publication targets")
+    prior_packs: dict[str, Any] = {}
+    if retain_existing_manifest is not None:
+        prior_file = retain_existing_manifest.expanduser().resolve()
+        require(prior_file.is_file() and prior_file.stat().st_size <= manifest_builder.MAX_MANIFEST_BYTES,
+                f"missing or oversized retained manifest: {prior_file}")
+        prior_doc = json.loads(prior_file.read_text(encoding="utf-8"))
+        require(isinstance(prior_doc, dict) and prior_doc.get("schemaVersion") == 1
+                and isinstance(prior_doc.get("packs"), dict),
+                "invalid retained packs-manifest.json schema")
+        _guard_directory(prior_doc, manifest)
+        prior_packs = prior_doc["packs"]
+
     uploads = []
     releases = []
+    retained_packs: list[dict[str, Any]] = []
     for pack_id, pack in manifest["packs"].items():
-        assets = _verify_pack(staging, pack_id, pack, primary, fallback)
         tag = pack["tag"]
+        staged_dir = staging / "packs" / tag
+        prior_pack = prior_packs.get(pack_id)
+        if prior_pack is not None and _pack_matches_prior(pack, prior_pack) and not staged_dir.is_dir():
+            retained_packs.append({
+                "packId": pack_id,
+                "tag": tag,
+                "repo": github_repo,
+                "files": [
+                    {
+                        "r2Key": f"packs/{tag}/{item['transferName']}",
+                        "sha256": item["transferSha256"],
+                        "bytes": item["transferBytes"],
+                        "name": item["transferName"],
+                    }
+                    for item in pack["files"]
+                ],
+            })
+            continue
+        assets = _verify_pack(staging, pack_id, pack, primary, fallback)
         uploads.extend(_upload(path, f"packs/{tag}/{path.name}", immutable=True) for path in assets)
         releases.append({
             "repo": github_repo,
@@ -198,11 +252,13 @@ def build_publish_plan(
         branch_files["prices.json"] = str(path)
     uploads.append(_upload(manifest_file, "packs/packs-manifest.json"))
     return {
+        "githubRepo": github_repo,
         "r2Bucket": r2_bucket,
         "r2EndpointUrl": r2_endpoint_url,
         "r2CorsPolicy": R2_CORS_POLICY,
         "r2Uploads": uploads,
         "githubReleases": releases,
+        "retainedPacks": retained_packs,
         "githubWebPricesBranchFiles": branch_files,
         "stagingRoot": str(staging),
         "preservesLegacy017LatestRelease": True,
@@ -286,7 +342,7 @@ def execute_publish_plan(plan: dict[str, Any], *, aws_cli: str = "aws", gh_cli: 
         _check_file(Path(item["localPath"]), item["bytes"], item["sha256"])
     with tempfile.TemporaryDirectory(dir=plan["stagingRoot"]) as tmp:
         branch = Path(tmp) / "web-prices"
-        repo = plan["githubReleases"][0]["repo"]
+        repo = plan.get("githubRepo") or plan["githubReleases"][0]["repo"]
         subprocess.run([gh_cli, "repo", "clone", repo, str(branch), "--", "--depth=1",
                         "--branch=web-prices", "--single-branch"], check=True)
         prior = branch / "packs-manifest.json"
@@ -294,12 +350,43 @@ def execute_publish_plan(plan: dict[str, Any], *, aws_cli: str = "aws", gh_cli: 
         if prior.exists():
             _guard_directory(json.loads(prior.read_text(encoding="utf-8")),
                              json.loads(Path(files[prior.name]).read_text(encoding="utf-8")))
+        args = [aws_cli, "s3api", "--endpoint-url", endpoint, "--bucket", bucket]
+        for retained in plan.get("retainedPacks", ()):
+            rtag = retained["tag"]
+            gh_check = subprocess.run(
+                [gh_cli, "release", "view", rtag, "-R", retained["repo"], "--json", "isDraft,assets"],
+                capture_output=True, text=True,
+            )
+            require(gh_check.returncode == 0, f"retained GitHub release missing for {rtag}: {gh_check.stderr}")
+            gh_meta = json.loads(gh_check.stdout)
+            require(not gh_meta.get("isDraft"), f"retained GitHub release {rtag} is draft")
+            gh_assets = {asset["name"]: asset for asset in gh_meta.get("assets", [])}
+            for fitem in retained["files"]:
+                remote_asset = gh_assets.get(fitem["name"])
+                require(remote_asset is not None, f"retained GitHub asset missing: {rtag}/{fitem['name']}")
+                if remote_asset.get("size") is not None:
+                    require(
+                        int(remote_asset["size"]) == int(fitem["bytes"]),
+                        f"retained GitHub asset size mismatch: {rtag}/{fitem['name']}",
+                    )
+                if remote_asset.get("digest"):
+                    require(
+                        remote_asset["digest"] == f"sha256:{fitem['sha256']}",
+                        f"retained GitHub asset digest mismatch: {rtag}/{fitem['name']}",
+                    )
+                head = subprocess.run([*args, "head-object", "--key", fitem["r2Key"]], capture_output=True, text=True)
+                require(head.returncode == 0, f"retained R2 object missing: {fitem['r2Key']}")
+                rmeta = json.loads(head.stdout)
+                require(rmeta.get("ContentLength") == fitem["bytes"], f"retained R2 size mismatch: {fitem['r2Key']}")
+                require(
+                    rmeta.get("Metadata", {}).get("sha256") == fitem["sha256"],
+                    f"retained R2 sha256 metadata mismatch: {fitem['r2Key']}",
+                )
         for name, path in files.items():
             require(not (branch / name).is_symlink(), f"unexpected symlink on web-prices: {name}")
             shutil.copyfile(path, branch / name)
         for release in plan["githubReleases"]:
             _publish_release(release, gh_cli, Path(tmp))
-        args = [aws_cli, "s3api", "--endpoint-url", endpoint, "--bucket", bucket]
         for item in uploads[:-1]:
             _publish_r2(item, args)
 
@@ -325,6 +412,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--r2-endpoint-url", default=os.environ.get("R2_ENDPOINT_URL", ""))
     parser.add_argument("--github-repo", default="MilkSR/Miror")
     parser.add_argument("--prices-json", type=Path, default=None)
+    parser.add_argument(
+        "--retain-existing-manifest",
+        type=Path,
+        default=None,
+        help="Prior packs-manifest.json allowing unchanged retained packs to skip local re-staging",
+    )
     parser.add_argument("--plan-output", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true", help="Validate & emit plan without uploading")
     return parser.parse_args(argv)
@@ -340,6 +433,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             r2_endpoint_url=args.r2_endpoint_url,
             github_repo=args.github_repo,
             prices_json_path=args.prices_json,
+            retain_existing_manifest=args.retain_existing_manifest,
         )
         if args.plan_output is not None:
             args.plan_output.parent.mkdir(parents=True, exist_ok=True)
