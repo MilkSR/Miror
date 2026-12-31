@@ -279,13 +279,20 @@ def _guard_directory(previous: dict, proposed: dict) -> None:
 def _publish_release(release: dict, gh: str, scratch: Path) -> None:
     repo = release["repo"]
     tag = release["tag"]
+    notes_file = release.get("notesFile")
+    all_assets = list(release["assets"]) + list(release.get("extraAssets") or [])
     result = subprocess.run([gh, "release", "view", tag, "-R", repo, "--json", "assets,isDraft"],
                             capture_output=True, text=True)
     if result.returncode:
         require("release not found" in result.stderr.lower() or "HTTP 404" in result.stderr,
                 f"cannot inspect release {tag}: {result.stderr}")
-        subprocess.run([gh, "release", "create", tag, *release["assets"], "-R", repo,
-                        "--title", release["title"], "--notes", f"Signed Miror game pack {tag}.",
+        notes_args = (
+            ["--notes-file", str(notes_file)]
+            if notes_file and Path(notes_file).is_file()
+            else ["--notes", f"Signed Miror game pack {tag}."]
+        )
+        subprocess.run([gh, "release", "create", tag, *all_assets, "-R", repo,
+                        "--title", release["title"], *notes_args,
                         "--latest=false"], check=True)
         return
 
@@ -293,7 +300,7 @@ def _publish_release(release: dict, gh: str, scratch: Path) -> None:
     require(not existing["isDraft"], f"release {tag} must be public for fallback downloads")
     by_name = {asset["name"]: asset for asset in existing["assets"]}
     missing = []
-    for filename in release["assets"]:
+    for filename in all_assets:
         local = Path(filename)
         remote = by_name.get(local.name)
         if not remote:
@@ -418,6 +425,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Prior packs-manifest.json allowing unchanged retained packs to skip local re-staging",
     )
+    parser.add_argument(
+        "--release-notes-file",
+        type=Path,
+        default=None,
+        help="Optional Markdown file passed to gh release create --notes-file",
+    )
+    parser.add_argument(
+        "--extra-release-asset",
+        action="append",
+        default=[],
+        help="Additional asset file to attach to newly created GitHub release (repeatable)",
+    )
     parser.add_argument("--plan-output", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true", help="Validate & emit plan without uploading")
     return parser.parse_args(argv)
@@ -435,6 +454,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             prices_json_path=args.prices_json,
             retain_existing_manifest=args.retain_existing_manifest,
         )
+        if args.release_notes_file is not None or args.extra_release_asset:
+            notes_str = str(args.release_notes_file.resolve()) if args.release_notes_file is not None else None
+            extra_strs = [str(Path(p).resolve()) for p in args.extra_release_asset]
+            for rel in plan.get("githubReleases", []):
+                if notes_str:
+                    rel["notesFile"] = notes_str
+                if extra_strs:
+                    rel["extraAssets"] = extra_strs
         if args.plan_output is not None:
             args.plan_output.parent.mkdir(parents=True, exist_ok=True)
             args.plan_output.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")

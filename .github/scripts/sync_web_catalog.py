@@ -224,7 +224,11 @@ def verify_release(directory, version, pack_id="pokemon", format_gen=1):
 def download_pack_release(manifest_path, dest, pack_id="pokemon"):
     """Download and digest-verify all files of a pack listed in packs-manifest.json."""
     manifest = manifest_path if isinstance(manifest_path, dict) else json.loads(Path(manifest_path).read_bytes())
-    pack = (manifest.get("packs") or {}).get(pack_id)
+    pack = (
+        manifest
+        if isinstance(manifest, dict) and manifest.get("packId") == pack_id and "files" in manifest
+        else (manifest.get("packs") or {}).get(pack_id)
+    )
     if not isinstance(pack, dict):
         raise ValueError(f"Pack {pack_id!r} not found in {manifest_path}")
     tag = str(pack.get("tag") or f"{pack_id}-v{pack.get('version')}")

@@ -187,6 +187,14 @@ jobs:
             --pack-id "$GAME" \
             --version "$NEXT_VER" \
             --format-gen 1
+          python scripts/ContentUpdate/build_release_changelog.py \
+            --baseline-dir "/tmp/baseline/${GAME}" \
+            --release-dir /tmp/amber-work/unsigned-release \
+            --pack-id "$GAME" \
+            --version "$NEXT_VER" \
+            --baseline-version "$BASE_VER" \
+            --markdown-out "/tmp/amber-work/${GAME}-v${NEXT_VER}.md" \
+            --json-out "/tmp/amber-work/${GAME}-v${NEXT_VER}.json"
           cp -a /tmp/live-packs-manifest.json /tmp/amber-work/existing-packs-manifest.json
           python scripts/ContentUpdate/build_packs_manifest.py \
             --pack-release /tmp/amber-work/unsigned-release \
@@ -201,7 +209,29 @@ jobs:
             --r2-bucket "$R2_CDN_BUCKET" \
             --r2-endpoint-url "$R2_ENDPOINT_URL" \
             --github-repo "${GITHUB_REPOSITORY:-MilkSR/Miror}" \
-            --retain-existing-manifest /tmp/amber-work/existing-packs-manifest.json
+            --retain-existing-manifest /tmp/amber-work/existing-packs-manifest.json \
+            --release-notes-file "/tmp/amber-work/${GAME}-v${NEXT_VER}.md" \
+            --extra-release-asset "/tmp/amber-work/${GAME}-v${NEXT_VER}.json"
+          aws s3 cp "/tmp/amber-work/${GAME}-v${NEXT_VER}.md" \
+            "s3://${BUILDER_STATE_BUCKET}/changelogs/${GAME}-v${NEXT_VER}.md" \
+            --endpoint-url "${R2_ENDPOINT_URL}"
+          aws s3 cp "/tmp/amber-work/${GAME}-v${NEXT_VER}.json" \
+            "s3://${BUILDER_STATE_BUCKET}/changelogs/${GAME}-v${NEXT_VER}.json" \
+            --endpoint-url "${R2_ENDPOINT_URL}"
+          mkdir -p docs/changelogs
+          cp -a "/tmp/amber-work/${GAME}-v${NEXT_VER}.md" "docs/changelogs/${GAME}-v${NEXT_VER}.md"
+          if [ ! -f docs/changelogs/README.md ]; then
+            echo "# Content Pack Changelogs" > docs/changelogs/README.md
+            echo "" >> docs/changelogs/README.md
+          fi
+          echo "- [${GAME}-v${NEXT_VER}](${GAME}-v${NEXT_VER}.md)" >> docs/changelogs/README.md
+          if ! git diff --quiet docs/changelogs/ || [ -n "$(git ls-files --others --exclude-standard docs/changelogs/)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add docs/changelogs/
+            git commit -m "docs(changelogs): record ${GAME}-v${NEXT_VER}"
+            git push
+          fi
           FEATS_ARG=""
           if [ -f "/tmp/amber-work/state_update/artwork-feats-v${NEXT_VER}.npz" ]; then
             FEATS_ARG="--artwork-feats-npz /tmp/amber-work/state_update/artwork-feats-v${NEXT_VER}.npz"

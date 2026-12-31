@@ -58,6 +58,9 @@ import pull_tcgdex_set as tcgdex_puller  # noqa: E402
 
 DEFAULT_REGISTRY_PATH = SCRIPT_DIR / "data" / "pack_identity_registry.json"
 DEFAULT_COALESCE_DAYS = 14
+DEFAULT_BASELINE_HORIZON = "2026-10-01"
+DEFAULT_MIN_FULL_SET_CARDS = 15
+DEFAULT_MIN_PROMO_BATCH_CARDS = 8
 USER_AGENT = "MirorContentBuilder/1.0 (+https://miror.dog; https://github.com/MilkSR/Miror)"
 SCRYFALL_ACCEPT_HEADER = "application/json;q=0.9,*/*;q=0.8"
 SCRYFALL_SEARCH_PATHS = ("/cards/search", "/cards/named", "/cards/random", "/cards/collection")
@@ -74,7 +77,12 @@ POCKET_SETS = frozenset({
 })
 POKEMON_OPEN_ENDED_PROMO_SETS = frozenset({"svp", "mep", "swshp", "smp", "xyp", "bwp", "dpp", "hsp", "np", "basep"})
 MTG_OPEN_ENDED_SET_TYPES = frozenset({"promo", "token", "memorabilia"})
+MTG_OPEN_ENDED_SETS = frozenset({"sld", "slp", "plst", "plist", "pmei", "psld"})
 DEFAULT_CATALOG_ONLY_SETS = frozenset({"astx", "amh2"})
+
+_IMAGE_PROBE_ALLOWED_HOSTS = frozenset({"assets.tcgdex.net", "images.scrydex.com"})
+_IMAGE_PROBE_CACHE: dict[str, bool] = {}
+_IMAGE_PROBE_LOCK = threading.Lock()
 
 _IRREGULAR_SET_ID_RE = re.compile(r"-")
 _ALLOWED_DETECTOR_HOSTS = frozenset({
@@ -255,12 +263,52 @@ def _is_http_404(exc: BaseException) -> bool:
     )
 
 
+def default_image_probe(url: str, *, timeout: float = 10.0) -> bool:
+    """HTTP probe confirming an allowlisted card image exists (HEAD -> ranged GET fallback)."""
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    if parsed.scheme.lower() != "https" or (parsed.hostname or "").lower() not in _IMAGE_PROBE_ALLOWED_HOSTS:
+        return False
+    with _IMAGE_PROBE_LOCK:
+        cached = _IMAGE_PROBE_CACHE.get(url)
+    if cached is not None:
+        return cached
+
+    ok = False
+    for method, extra_headers in (("HEAD", {}), ("GET", {"Range": "bytes=0-1023"})):
+        req = urllib.request.Request(
+            url,
+            method=method,
+            headers={"User-Agent": USER_AGENT, **extra_headers},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                ctype = str(resp.headers.get("Content-Type") or "").lower()
+                ok = status in (200, 206) and "image" in ctype
+                break
+        except urllib.error.HTTPError as exc:
+            if method == "HEAD" and exc.code in (403, 405):
+                continue
+            ok = False
+            break
+        except (urllib.error.URLError, TimeoutError, OSError):
+            ok = False
+            break
+    with _IMAGE_PROBE_LOCK:
+        _IMAGE_PROBE_CACHE[url] = ok
+    return ok
+
+
 @dataclass
 class DetectionContext:
     today: dt.date
     existing_sets: Mapping[str, int] = field(default_factory=dict)  # set_id -> current card count
+    existing_card_ids: Mapping[str, frozenset[str]] = field(default_factory=dict)  # set_id -> canonical card IDs
     last_publish_date: dt.date | None = None
     coalesce_days: int = DEFAULT_COALESCE_DAYS
+    baseline_horizon: dt.date = field(default_factory=lambda: dt.date.fromisoformat(DEFAULT_BASELINE_HORIZON))
+    min_full_set_cards: int = DEFAULT_MIN_FULL_SET_CARDS
+    min_promo_cards: int = DEFAULT_MIN_PROMO_BATCH_CARDS
     registry: Mapping[str, Any] = field(default_factory=dict)
     pending_backlog: Mapping[str, Any] = field(default_factory=dict)
     catalog_only_card_ids: frozenset[str] = field(default_factory=frozenset)
@@ -467,7 +515,18 @@ class ScryfallAdapter(UpstreamAdapter):
             printed_size = int(printed_size_raw) if isinstance(printed_size_raw, int) and printed_size_raw > 0 else None
             released_at = parse_iso_date(meta.get("released_at"))
             existing_count = ctx.existing_sets.get(code)
-            is_open_ended = printed_size is None and set_type in MTG_OPEN_ENDED_SET_TYPES
+            existing_ids = ctx.existing_card_ids.get(code, frozenset())
+            is_open_ended = (code in MTG_OPEN_ENDED_SETS) or (
+                printed_size is None and (set_type in MTG_OPEN_ENDED_SET_TYPES or code in ctx.existing_sets)
+            )
+
+            # Freeze already-shipped non-promo expansion sets.
+            if code in ctx.existing_sets and not is_open_ended:
+                continue
+
+            # Skip historical pre-horizon sets absent from existing baseline.
+            if code not in ctx.existing_sets and not is_open_ended and released_at is not None and released_at < ctx.baseline_horizon:
+                continue
 
             # When bulk data is available, evaluate against actual EN paper card count (never meta["card_count"]).
             if bulk_cards_by_set is not None:
@@ -482,10 +541,8 @@ class ScryfallAdapter(UpstreamAdapter):
                         "printed_size": printed_size,
                     })
                     continue
-                if existing_count is not None and existing_count >= len(cards):
-                    continue
             else:
-                if existing_count is not None and existing_count >= card_count:
+                if existing_count is not None and existing_count >= card_count and not is_open_ended:
                     continue
                 cards = []
 
@@ -499,6 +556,19 @@ class ScryfallAdapter(UpstreamAdapter):
                 continue
 
             if is_open_ended:
+                if bulk_cards_by_set is None:
+                    cards = self._playable_cards_for_set(code, fetch_json)
+                new_ids = sorted(
+                    f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}"
+                    for c in cards
+                    if (
+                        f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}" not in existing_ids
+                        and self._has_image(c)
+                        and (parse_iso_date(c.get("released_at")) is None or parse_iso_date(c.get("released_at")) <= ctx.today)
+                    )
+                )
+                if not new_ids:
+                    continue
                 open_ended_candidates.append({
                     "set_id": code,
                     "name": str(meta.get("name") or code.upper()),
@@ -506,6 +576,8 @@ class ScryfallAdapter(UpstreamAdapter):
                     "released_at": meta.get("released_at"),
                     "card_count": len(cards) if bulk_cards_by_set is not None else card_count,
                     "existing_count": existing_count or 0,
+                    "new_cards_count": len(new_ids),
+                    "new_card_ids": new_ids[:50],
                     "is_open_ended": True,
                 })
                 continue
@@ -542,6 +614,25 @@ class ScryfallAdapter(UpstreamAdapter):
 
             # Require FULL set completeness (never mark a 1/100 partial spoiler set ready even if released_at <= today).
             if (size_ready or released_bulk_ready) and images_complete:
+                if len(scannable_candidates) < ctx.min_full_set_cards:
+                    new_ids = sorted(
+                        f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}"
+                        for c in scannable_candidates
+                        if f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}" not in existing_ids
+                    )
+                    if new_ids:
+                        open_ended_candidates.append({
+                            "set_id": code,
+                            "name": str(meta.get("name") or code.upper()),
+                            "set_type": set_type,
+                            "released_at": meta.get("released_at"),
+                            "card_count": len(scannable_candidates),
+                            "existing_count": existing_count or 0,
+                            "new_cards_count": len(new_ids),
+                            "new_card_ids": new_ids[:50],
+                            "is_open_ended": True,
+                        })
+                    continue
                 entry = {
                     "set_id": code,
                     "name": str(meta.get("name") or code.upper()),
@@ -570,10 +661,12 @@ class ScryfallAdapter(UpstreamAdapter):
 
         result.ready_sets.extend(ready_full_sets)
 
-        # Open-ended promo/token sets: coalesce until >= coalesce_days OR piggyback onto a ready full set.
-        can_flush_open_ended = bool(ready_full_sets) or (ctx.days_since_last_publish >= ctx.coalesce_days)
+        # Open-ended promo/token sets: flush only with a ready full set OR (>= coalesce_days AND >= min_promo_cards).
+        total_new_promo_cards = sum(int(c.get("new_cards_count") or 0) for c in open_ended_candidates)
+        can_flush_open_ended = bool(ready_full_sets) or (
+            ctx.days_since_last_publish >= ctx.coalesce_days and total_new_promo_cards >= ctx.min_promo_cards
+        )
         for cand in open_ended_candidates:
-            code = cand["set_id"]
             if can_flush_open_ended:
                 result.ready_sets.append({
                     **cand,
@@ -586,7 +679,11 @@ class ScryfallAdapter(UpstreamAdapter):
                     **cand,
                     "days_since_last_publish": ctx.days_since_last_publish,
                     "coalesce_days": ctx.coalesce_days,
-                    "reason": f"coalescing_open_ended ({ctx.days_since_last_publish}/{ctx.coalesce_days}d)",
+                    "min_promo_cards": ctx.min_promo_cards,
+                    "reason": (
+                        f"coalescing_open_ended (new_cards={total_new_promo_cards}/{ctx.min_promo_cards}, "
+                        f"days={ctx.days_since_last_publish}/{ctx.coalesce_days}d)"
+                    ),
                 })
 
         result.backlog_updates = {
@@ -675,39 +772,47 @@ class TcgdexAdapter(UpstreamAdapter):
                 continue
 
             mapped_locals = sorted(reverse_map.get(remote_id, []))
-            if not mapped_locals:
-                # Never auto-mint hyphenated local set IDs! Route irregular/unknown codes to AMBER.
-                normalized = tcgdex_puller.normalize_local_set_id(remote_id)
-                if _IRREGULAR_SET_ID_RE.search(remote_id) or _IRREGULAR_SET_ID_RE.search(normalized):
-                    result.amber_reasons.append({
-                        "remote_set_id": remote_id,
-                        "reason": "unmapped_hyphenated_set_id_requires_human_registry_entry",
-                        "name": str(detail.get("name") or remote_id),
-                    })
-                    continue
-                local_id = normalized
-                is_mapped = False
-            else:
+            if mapped_locals:
                 local_id = mapped_locals[0]
                 is_mapped = True
+            else:
+                normalized = tcgdex_puller.normalize_local_set_id(remote_id)
+                local_id = normalized
+                is_mapped = False
 
             card_stubs = detail.get("cards") if isinstance(detail.get("cards"), list) else []
             counts = detail.get("cardCount") if isinstance(detail.get("cardCount"), Mapping) else {}
             official_count = int(counts.get("official") or 0)
-            total_count = int(counts.get("total") or len(card_stubs))
             release_date = parse_iso_date(detail.get("releaseDate"))
             existing_count = ctx.existing_sets.get(local_id)
+            existing_ids = ctx.existing_card_ids.get(local_id, frozenset())
 
             is_open_ended = local_id.lower() in POKEMON_OPEN_ENDED_PROMO_SETS or remote_id.lower() in POKEMON_OPEN_ENDED_PROMO_SETS
 
-            if existing_count is not None and not is_open_ended and existing_count >= max(official_count, total_count, len(card_stubs)):
+            # Freeze already-shipped non-promo expansion sets.
+            if local_id in ctx.existing_sets and not is_open_ended:
                 continue
 
-            # Count scannable cards via TCGdex image OR Scrydex fallback mapping
+            # Skip historical pre-horizon sets absent from existing baseline (before amber check / image probing).
+            if not is_mapped and local_id not in ctx.existing_sets and not is_open_ended and release_date is not None and release_date < ctx.baseline_horizon:
+                continue
+
+            # Never auto-mint hyphenated local set IDs for post-horizon / undated unknown sets!
+            if not is_mapped and (_IRREGULAR_SET_ID_RE.search(remote_id) or _IRREGULAR_SET_ID_RE.search(local_id)):
+                result.amber_reasons.append({
+                    "remote_set_id": remote_id,
+                    "reason": "unmapped_hyphenated_set_id_requires_human_registry_entry",
+                    "name": str(detail.get("name") or remote_id),
+                })
+                continue
+
+            # Count scannable cards via TCGdex image OR Scrydex fallback mapping.
+            # Only probe images for new post-horizon non-promo sets OR new card IDs in open-ended promo sets.
             scannable_count = 0
             tcgdex_image_count = 0
             scrydex_fallback_count = 0
             missing_image_cards: list[str] = []
+            new_promo_ids: list[str] = []
 
             for cstub in card_stubs:
                 if not isinstance(cstub, Mapping):
@@ -715,6 +820,9 @@ class TcgdexAdapter(UpstreamAdapter):
                 raw_local = str(cstub.get("localId") or "").strip()
                 norm_num = tcgdex_puller.local_number(raw_local)
                 cid = f"{local_id}-{norm_num}"
+                if is_open_ended and cid in existing_ids:
+                    scannable_count += 1
+                    continue
                 raw_img = str(cstub.get("image") or "").strip()
                 has_tcgdex_img = bool(
                     raw_img
@@ -726,6 +834,8 @@ class TcgdexAdapter(UpstreamAdapter):
                 if has_tcgdex_img:
                     tcgdex_image_count += 1
                     scannable_count += 1
+                    if is_open_ended:
+                        new_promo_ids.append(cid)
                 else:
                     sid, scrydex_urls = tcgdex_puller.scrydex_image_candidates(
                         cid,
@@ -736,21 +846,27 @@ class TcgdexAdapter(UpstreamAdapter):
                     if sid and scrydex_urls and (ctx.image_probe is None or any(ctx.image_probe(u) for u in scrydex_urls)):
                         scrydex_fallback_count += 1
                         scannable_count += 1
+                        if is_open_ended:
+                            new_promo_ids.append(cid)
                     else:
                         missing_image_cards.append(cid)
 
             if is_open_ended:
-                if existing_count is None or scannable_count > existing_count or local_id in prev_pending_set:
-                    open_ended_candidates.append({
-                        "set_id": local_id,
-                        "remote_set_id": remote_id,
-                        "name": str(detail.get("name") or local_id),
-                        "is_open_ended": True,
-                        "scannable_cards": scannable_count,
-                        "tcgdex_images": tcgdex_image_count,
-                        "scrydex_fallback": scrydex_fallback_count,
-                        "existing_count": existing_count or 0,
-                    })
+                new_promo_ids.sort()
+                if not new_promo_ids:
+                    continue
+                open_ended_candidates.append({
+                    "set_id": local_id,
+                    "remote_set_id": remote_id,
+                    "name": str(detail.get("name") or local_id),
+                    "is_open_ended": True,
+                    "scannable_cards": scannable_count,
+                    "tcgdex_images": tcgdex_image_count,
+                    "scrydex_fallback": scrydex_fallback_count,
+                    "existing_count": existing_count or 0,
+                    "new_cards_count": len(new_promo_ids),
+                    "new_card_ids": new_promo_ids[:50],
+                })
                 continue
 
             official_target = official_count if official_count > 0 else len(card_stubs)
@@ -759,6 +875,27 @@ class TcgdexAdapter(UpstreamAdapter):
 
             # Require FULL set completeness (never mark a 1/100 partial set ready solely on releaseDate <= today).
             if count_ready and images_complete and len(card_stubs) > 0:
+                if scannable_count < ctx.min_full_set_cards:
+                    new_ids = sorted(
+                        f"{local_id}-{tcgdex_puller.local_number(str(cstub.get('localId') or '').strip())}"
+                        for cstub in card_stubs
+                        if isinstance(cstub, Mapping)
+                    )
+                    new_ids = [cid for cid in new_ids if cid not in existing_ids]
+                    if new_ids:
+                        open_ended_candidates.append({
+                            "set_id": local_id,
+                            "remote_set_id": remote_id,
+                            "name": str(detail.get("name") or local_id),
+                            "is_open_ended": True,
+                            "scannable_cards": scannable_count,
+                            "tcgdex_images": tcgdex_image_count,
+                            "scrydex_fallback": scrydex_fallback_count,
+                            "existing_count": existing_count or 0,
+                            "new_cards_count": len(new_ids),
+                            "new_card_ids": new_ids[:50],
+                        })
+                    continue
                 ready_full_sets.append({
                     "set_id": local_id,
                     "remote_set_id": remote_id,
@@ -791,7 +928,10 @@ class TcgdexAdapter(UpstreamAdapter):
 
         result.ready_sets.extend(ready_full_sets)
 
-        can_flush_open_ended = bool(ready_full_sets) or (ctx.days_since_last_publish >= ctx.coalesce_days)
+        total_new_promo_cards = sum(int(c.get("new_cards_count") or 0) for c in open_ended_candidates)
+        can_flush_open_ended = bool(ready_full_sets) or (
+            ctx.days_since_last_publish >= ctx.coalesce_days and total_new_promo_cards >= ctx.min_promo_cards
+        )
         for cand in open_ended_candidates:
             if can_flush_open_ended:
                 result.ready_sets.append({
@@ -803,7 +943,11 @@ class TcgdexAdapter(UpstreamAdapter):
                     **cand,
                     "days_since_last_publish": ctx.days_since_last_publish,
                     "coalesce_days": ctx.coalesce_days,
-                    "reason": f"coalescing_open_ended ({ctx.days_since_last_publish}/{ctx.coalesce_days}d)",
+                    "min_promo_cards": ctx.min_promo_cards,
+                    "reason": (
+                        f"coalescing_open_ended (new_cards={total_new_promo_cards}/{ctx.min_promo_cards}, "
+                        f"days={ctx.days_since_last_publish}/{ctx.coalesce_days}d)"
+                    ),
                 })
                 backlog_pending_retries.append(cand["set_id"])
 
@@ -855,6 +999,25 @@ def load_existing_set_counts(cache_dir: Path | None) -> dict[str, int]:
     return counts
 
 
+def load_existing_set_card_ids(cache_dir: Path | None) -> dict[str, frozenset[str]]:
+    if cache_dir is None or not cache_dir.is_dir():
+        return {}
+    out: dict[str, frozenset[str]] = {}
+    for path in sorted(cache_dir.glob("*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, list):
+                ids = frozenset(
+                    str(item["id"]).strip()
+                    for item in payload
+                    if isinstance(item, Mapping) and item.get("id")
+                )
+                out[path.stem] = ids
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+    return out
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Detect upstream full-set content updates under the Full-Set Readiness Policy.",
@@ -867,6 +1030,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--last-publish-date", default=None, help="ISO date YYYY-MM-DD of last published pack")
     parser.add_argument("--today", default=None, help="Override current ISO date YYYY-MM-DD (for deterministic runs)")
     parser.add_argument("--coalesce-days", type=int, default=DEFAULT_COALESCE_DAYS)
+    parser.add_argument("--baseline-horizon", default=DEFAULT_BASELINE_HORIZON, help="Skip unshipped non-promo sets released before YYYY-MM-DD")
+    parser.add_argument("--min-full-set-cards", type=int, default=DEFAULT_MIN_FULL_SET_CARDS)
+    parser.add_argument("--min-promo-cards", type=int, default=DEFAULT_MIN_PROMO_BATCH_CARDS)
     parser.add_argument("--offline-fixtures", type=Path, default=None, help="JSON map of URL -> response for offline testing")
     parser.add_argument("--scryfall-bulk-cache", type=Path, default=None, help="Local cache path for Scryfall default-cards bulk JSON/JSON.gz")
     parser.add_argument("--scryfall-sets-cache", type=Path, default=None, help="Local cache path to write Scryfall /sets metadata JSON")
@@ -880,6 +1046,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         adapter = ADAPTER_REGISTRY[args.game]()
         today = parse_iso_date(args.today) or dt.date.today()
         last_pub = parse_iso_date(args.last_publish_date)
+        baseline_horizon = parse_iso_date(args.baseline_horizon) or dt.date.fromisoformat(DEFAULT_BASELINE_HORIZON)
         registry = tcgdex_puller.load_pack_registry(args.registry) if args.registry and args.registry.is_file() else {}
         backlog = (
             json.loads(args.pending_backlog.read_text(encoding="utf-8"))
@@ -889,10 +1056,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         ctx = DetectionContext(
             today=today,
             existing_sets=load_existing_set_counts(args.cache_dir),
+            existing_card_ids=load_existing_set_card_ids(args.cache_dir),
             last_publish_date=last_pub,
             coalesce_days=max(1, args.coalesce_days),
+            baseline_horizon=baseline_horizon,
+            min_full_set_cards=max(1, args.min_full_set_cards),
+            min_promo_cards=max(1, args.min_promo_cards),
             registry=registry,
             pending_backlog=backlog,
+            image_probe=None if args.offline_fixtures else default_image_probe,
             scryfall_bulk_cache=args.scryfall_bulk_cache,
             scryfall_sets_cache=args.scryfall_sets_cache,
         )

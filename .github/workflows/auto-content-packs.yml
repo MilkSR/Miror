@@ -127,6 +127,16 @@ jobs:
               $EXTRA_ARGS \
               --output "/tmp/staging/detect_${g}.json"
             READY_COUNT="$(python -c "import json; d=json.load(open('/tmp/staging/detect_${g}.json')); print(len(d.get('ready_sets', [])))")"
+            python -c "
+          import json
+          d = json.load(open('/tmp/staging/detect_${g}.json'))
+          lines = ['### Upstream Detection: \`${g}\`', '', f\"- Ready: **{len(d.get('ready_sets', []))}** | Deferred: **{len(d.get('deferred_sets', []))}** | Amber: **{len(d.get('amber_reasons', []))}**\"]
+          for s in d.get('ready_sets', [])[:20]:
+              lines.append(f\"  - READY \`{s.get('set_id')}\`: {s.get('reason','')}\")
+          for s in d.get('deferred_sets', [])[:20]:
+              lines.append(f\"  - DEFERRED \`{s.get('set_id', s.get('remote_set_id','?'))}\`: {s.get('reason','')}\")
+          print('\n'.join(lines) + '\n')
+          " >> "$GITHUB_STEP_SUMMARY"
             if [ "$READY_COUNT" -gt 0 ] && [ "$HAS_CANDIDATE" = "false" ]; then
               HAS_CANDIDATE="true"
               CANDIDATE_GAME="$g"
@@ -408,12 +418,32 @@ jobs:
           aws s3 cp /tmp/verdict.json \
             "s3://${BUILDER_STATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/verdict.json" \
             --endpoint-url "${R2_ENDPOINT_URL}"
+          python scripts/ContentUpdate/build_release_changelog.py \
+            --baseline-dir "/tmp/baseline/${GAME}" \
+            --release-dir /tmp/verify-work/unsigned-release \
+            --pack-id "$GAME" \
+            --version "$NEXT_VER" \
+            --baseline-version "${{ needs.acquire-and-stage.outputs.baseline_version }}" \
+            --markdown-out /tmp/changelog.md \
+            --json-out /tmp/changelog.json || true
+          if [ -f /tmp/changelog.md ]; then
+            aws s3 cp /tmp/changelog.md \
+              "s3://${BUILDER_STATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/changelog.md" \
+              --endpoint-url "${R2_ENDPOINT_URL}"
+            aws s3 cp /tmp/changelog.json \
+              "s3://${BUILDER_STATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/changelog.json" \
+              --endpoint-url "${R2_ENDPOINT_URL}"
+          fi
           CLASS="$(python -c "import json; print(str(json.load(open('/tmp/verdict.json')).get('verdict', 'RED')).upper())")"
           echo "classification=$CLASS" >> "$GITHUB_OUTPUT"
           {
             echo "### Verifier Verdict: \`${CLASS}\` (${GAME}-v${NEXT_VER}, rc=${VERIFIER_RC})"
             echo "- \`candidate_sha256\`: \`${{ steps.verify_digest.outputs.candidate_sha256 }}\`"
             echo "- \`baseline_version\`: \`${{ needs.acquire-and-stage.outputs.baseline_version }}\`"
+            if [ -f /tmp/changelog.md ]; then
+              echo ""
+              cat /tmp/changelog.md
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "$CLASS" = "RED" ]; then
             exit 1
@@ -487,6 +517,24 @@ jobs:
             --version "$NEXT_VER" \
             --format-gen 1
           curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/publish-work/existing-packs-manifest.json
+          mkdir -p "/tmp/baseline/${GAME}"
+          python -c "
+          import json, pathlib, sys
+          manifest = json.loads(pathlib.Path('/tmp/publish-work/existing-packs-manifest.json').read_text(encoding='utf-8'))
+          sys.path.insert(0, '.github/scripts')
+          sys.path.insert(0, 'scripts/ContentUpdate/miror_web_mirror/.github/scripts')
+          import sync_web_catalog as swc
+          swc.download_pack_release(manifest['packs']['${GAME}'], pathlib.Path('/tmp/baseline/${GAME}'))
+          swc.verify_release(pathlib.Path('/tmp/baseline/${GAME}'), pack_id='${GAME}', format_gen=1)
+          "
+          python scripts/ContentUpdate/build_release_changelog.py \
+            --baseline-dir "/tmp/baseline/${GAME}" \
+            --release-dir /tmp/publish-work/unsigned-release \
+            --pack-id "$GAME" \
+            --version "$NEXT_VER" \
+            --baseline-version "$BASE_VER" \
+            --markdown-out "/tmp/publish-work/${GAME}-v${NEXT_VER}.md" \
+            --json-out "/tmp/publish-work/${GAME}-v${NEXT_VER}.json"
           python scripts/ContentUpdate/build_packs_manifest.py \
             --pack-release /tmp/publish-work/unsigned-release \
             --retain-existing-manifest /tmp/publish-work/existing-packs-manifest.json \
@@ -500,7 +548,29 @@ jobs:
             --r2-bucket "$R2_CDN_BUCKET" \
             --r2-endpoint-url "$R2_ENDPOINT_URL" \
             --github-repo "${GITHUB_REPOSITORY:-MilkSR/Miror}" \
-            --retain-existing-manifest /tmp/publish-work/existing-packs-manifest.json
+            --retain-existing-manifest /tmp/publish-work/existing-packs-manifest.json \
+            --release-notes-file "/tmp/publish-work/${GAME}-v${NEXT_VER}.md" \
+            --extra-release-asset "/tmp/publish-work/${GAME}-v${NEXT_VER}.json"
+          aws s3 cp "/tmp/publish-work/${GAME}-v${NEXT_VER}.md" \
+            "s3://${BUILDER_STATE_BUCKET}/changelogs/${GAME}-v${NEXT_VER}.md" \
+            --endpoint-url "${R2_ENDPOINT_URL}"
+          aws s3 cp "/tmp/publish-work/${GAME}-v${NEXT_VER}.json" \
+            "s3://${BUILDER_STATE_BUCKET}/changelogs/${GAME}-v${NEXT_VER}.json" \
+            --endpoint-url "${R2_ENDPOINT_URL}"
+          mkdir -p docs/changelogs
+          cp -a "/tmp/publish-work/${GAME}-v${NEXT_VER}.md" "docs/changelogs/${GAME}-v${NEXT_VER}.md"
+          if [ ! -f docs/changelogs/README.md ]; then
+            echo "# Content Pack Changelogs" > docs/changelogs/README.md
+            echo "" >> docs/changelogs/README.md
+          fi
+          echo "- [${GAME}-v${NEXT_VER}](${GAME}-v${NEXT_VER}.md)" >> docs/changelogs/README.md
+          if ! git diff --quiet docs/changelogs/ || [ -n "$(git ls-files --others --exclude-standard docs/changelogs/)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add docs/changelogs/
+            git commit -m "docs(changelogs): record ${GAME}-v${NEXT_VER}"
+            git push
+          fi
           FEATS_ARG=""
           if [ -f "/tmp/publish-work/state_update/artwork-feats-v${NEXT_VER}.npz" ]; then
             FEATS_ARG="--artwork-feats-npz /tmp/publish-work/state_update/artwork-feats-v${NEXT_VER}.npz"
@@ -576,6 +646,12 @@ jobs:
           CLASS="${{ needs.verify-and-classify.outputs.classification || 'RED' }}"
           aws s3 cp "s3://${BUILDER_STATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/verdict.json" /tmp/verdict.json \
             --endpoint-url "${R2_ENDPOINT_URL}" || echo '{"verdict":"RED","reasons":["verdict.json missing"]}' > /tmp/verdict.json
+          aws s3 cp "s3://${BUILDER_STATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/changelog.md" /tmp/changelog.md \
+            --endpoint-url "${R2_ENDPOINT_URL}" || true
+          CHANGELOG_SECTION=""
+          if [ -f /tmp/changelog.md ]; then
+            CHANGELOG_SECTION="$(cat /tmp/changelog.md)"
+          fi
           BODY="$(cat <<EOF
           Automated content pack verification returned **${CLASS}** for \`${GAME}-v${NEXT_VER}\`.
 
@@ -586,6 +662,8 @@ jobs:
           \`\`\`json
           $(cat /tmp/verdict.json)
           \`\`\`
+
+          ${CHANGELOG_SECTION}
           EOF
           )"
           gh issue create \
