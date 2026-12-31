@@ -214,6 +214,17 @@ jobs:
               LOCAL_SET_ARGS="$LOCAL_SET_ARGS --local-set-id $LOCAL_ID"
             done < <(python -c "import json; d=json.load(open('/tmp/staging/detect_pokemon.json')); print('\n'.join(f\"{s.get('remote_set_id', s['set_id'])} {s['set_id']}\" for s in d.get('ready_sets', [])))")
 
+            SKIP_ARGS=""
+            for sid in $READY_SET_IDS; do
+              SKIP_ARGS="$SKIP_ARGS --skip-set $sid"
+            done
+            python scripts/ContentUpdate/enrich_existing_catalog.py \
+              --game pokemon \
+              --cache-dir "$DATA_ROOT/_cache" \
+              --registry /tmp/work-registry.json \
+              --probe-missing-urls \
+              $SKIP_ARGS || echo "::warning::Catalog enrichment skipped due to transient error"
+
             FEATS_ARG=""
             if [ -f "/tmp/builder-state/pokemon/artwork-feats-v${BASE_VER}.npz" ]; then
               FEATS_ARG="--artwork-feature-cache /tmp/builder-state/pokemon/artwork-feats-v${BASE_VER}.npz"
@@ -254,6 +265,17 @@ jobs:
                 --workers 6 \
                 --data-root "$DATA_ROOT" \
                 $SET_CODE_ARGS
+            fi
+            if [ -f /tmp/scryfall_default_cards.json.gz ]; then
+              SKIP_ARGS=""
+              for sid in $READY_SET_IDS; do
+                SKIP_ARGS="$SKIP_ARGS --skip-set $sid"
+              done
+              python scripts/ContentUpdate/enrich_existing_catalog.py \
+                --game mtg \
+                --cache-dir "$DATA_ROOT/_cache" \
+                --bulk-jsonl /tmp/scryfall_default_cards.json.gz \
+                $SKIP_ARGS || echo "::warning::Catalog enrichment skipped due to transient error"
             fi
             python scripts/ContentUpdate/build_mtg_release.py \
               --unsigned-stage \

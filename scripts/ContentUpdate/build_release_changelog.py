@@ -29,6 +29,24 @@ import content_signature  # noqa: E402
 SCHEMA_VERSION = 1
 INLINE_CARD_THRESHOLD = 40
 RELEASE_FILES = ("cards.db", "master_index_v3.bin", "master_index_v3_ids.txt")
+ENRICHED_METADATA_COLUMNS = (
+    "artist",
+    "smallImage",
+    "largeImage",
+    "flavorText",
+    "hp",
+    "rarity",
+    "flavorName",
+    "oracleId",
+    "illustrationId",
+    "oracleText",
+    "tcgplayerProductId",
+    "cardmarketProductId",
+    "keywords",
+    "oracleTags",
+    "edhrecRank",
+    "producedMana",
+)
 
 
 class ChangelogError(RuntimeError):
@@ -41,6 +59,64 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _read_enriched_existing_sets(
+    baseline_db: Path,
+    release_db: Path,
+    shared_ids: set[str],
+    set_names: Mapping[str, str],
+) -> tuple[list[dict[str, Any]], int]:
+    if not shared_ids or not baseline_db.is_file() or not release_db.is_file():
+        return [], 0
+    bconn = sqlite3.connect(f"file:{baseline_db.resolve()}?mode=ro", uri=True)
+    rconn = sqlite3.connect(f"file:{release_db.resolve()}?mode=ro", uri=True)
+    try:
+        bcols = {str(r[1]) for r in bconn.execute("PRAGMA table_info(cards)")}
+        rcols = {str(r[1]) for r in rconn.execute("PRAGMA table_info(cards)")}
+        tracked = [col for col in ENRICHED_METADATA_COLUMNS if col in bcols and col in rcols]
+        if not tracked:
+            return [], 0
+        select_cols = ", ".join(["id", "setId", *tracked])
+        brows = {
+            str(r[0]): (str(r[1] or ""), r[2:])
+            for r in bconn.execute(f"SELECT {select_cols} FROM cards")
+            if str(r[0]) in shared_ids
+        }
+        per_set_cards: dict[str, int] = collections.Counter()
+        per_set_fields: dict[str, dict[str, int]] = collections.defaultdict(collections.Counter)
+        total_enriched_cards = 0
+        for row in rconn.execute(f"SELECT {select_cols} FROM cards"):
+            cid = str(row[0])
+            base_entry = brows.get(cid)
+            if base_entry is None:
+                continue
+            set_id = str(row[1] or "")
+            old_vals = base_entry[1]
+            new_vals = row[2:]
+            filled_any = False
+            for col, old_v, new_v in zip(tracked, old_vals, new_vals):
+                old_empty = old_v is None or (isinstance(old_v, str) and not old_v.strip())
+                new_nonempty = new_v is not None and (not isinstance(new_v, str) or bool(new_v.strip()))
+                if old_empty and new_nonempty:
+                    per_set_fields[set_id][col] += 1
+                    filled_any = True
+            if filled_any:
+                per_set_cards[set_id] += 1
+                total_enriched_cards += 1
+        enriched_sets = [
+            {
+                "setId": sid,
+                "setName": set_names.get(sid, sid),
+                "enrichedCards": per_set_cards[sid],
+                "fieldsFilled": dict(sorted(per_set_fields[sid].items())),
+            }
+            for sid in sorted(per_set_cards)
+        ]
+        return enriched_sets, total_enriched_cards
+    finally:
+        bconn.close()
+        rconn.close()
 
 
 def _read_cards_db(db_path: Path) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
@@ -177,6 +253,14 @@ def build_changelog(
                 "amberReasons": len(det.get("amber_reasons") or []),
             }
 
+    shared_ids = base_card_ids & rel_card_ids
+    enriched_sets, enriched_existing_cards = _read_enriched_existing_sets(
+        baseline_dir / "cards.db",
+        release_dir / "cards.db",
+        shared_ids,
+        set_names,
+    )
+
     payload: dict[str, Any] = {
         "schemaVersion": SCHEMA_VERSION,
         "packId": pack_id,
@@ -191,12 +275,14 @@ def build_changelog(
             "removedCards": len(removed_ids),
             "setsAdded": len(sets_added),
             "setsUpdated": len(sets_updated),
+            "enrichedExistingCards": enriched_existing_cards,
             "baselineGalleryRows": len(base_ids),
             "releaseGalleryRows": len(rel_ids),
             "addedGalleryRows": len(added_gallery_ids),
         },
         "setsAdded": sets_added,
         "setsUpdated": sets_updated,
+        "enrichedSets": enriched_sets,
         "addedCards": added_cards,
         "addedGalleryIds": added_gallery_ids,
         "filesSha256": files_sha256,
@@ -261,6 +347,18 @@ def build_changelog(
                 md_lines.append("")
                 md_lines.append("</details>")
             md_lines.append("")
+
+    if enriched_sets:
+        md_lines.extend([
+            "## Enriched Existing Sets",
+            "",
+            "| Set ID | Name | Enriched Cards | Fields Filled |",
+            "|--------|------|----------------|---------------|",
+        ])
+        for row in enriched_sets:
+            ff = ", ".join(f"{k}:{v}" for k, v in row["fieldsFilled"].items())
+            md_lines.append(f"| `{row['setId']}` | {row['setName']} | {row['enrichedCards']} | {ff} |")
+        md_lines.append("")
 
     markdown = "\n".join(md_lines).rstrip() + "\n"
     return payload, markdown
