@@ -501,15 +501,6 @@ class ScryfallAdapter(UpstreamAdapter):
                 printed_size is None and (set_type in MTG_OPEN_ENDED_SET_TYPES or code in ctx.existing_sets)
             )
 
-            # Freeze already-shipped non-promo expansion sets.
-            if code in ctx.existing_sets and not is_open_ended:
-                continue
-
-            # Skip historical pre-horizon sets absent from existing baseline.
-            if code not in ctx.existing_sets and not is_open_ended and released_at is not None and released_at < ctx.baseline_horizon:
-                continue
-
-            # When bulk data is available, evaluate against actual EN paper card count (never meta["card_count"]).
             if bulk_cards_by_set is not None:
                 cards = bulk_cards_by_set.get(code, [])
                 if not cards:
@@ -526,6 +517,38 @@ class ScryfallAdapter(UpstreamAdapter):
                 if existing_count is not None and existing_count >= card_count and not is_open_ended:
                     continue
                 cards = []
+
+            # Reconcile late-added cards in already-shipped post-horizon non-promo sets.
+            if code in ctx.existing_sets and not is_open_ended:
+                if bulk_cards_by_set is not None and (released_at is None or released_at >= ctx.baseline_horizon):
+                    new_ids = sorted(
+                        f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}"
+                        for c in cards
+                        if (
+                            f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}" not in existing_ids
+                            and f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}" not in ctx.catalog_only_card_ids
+                            and self._has_image(c)
+                            and (parse_iso_date(c.get("released_at")) is None or parse_iso_date(c.get("released_at")) <= ctx.today)
+                        )
+                    )
+                    if new_ids:
+                        open_ended_candidates.append({
+                            "set_id": code,
+                            "name": str(meta.get("name") or code.upper()),
+                            "set_type": set_type,
+                            "released_at": meta.get("released_at"),
+                            "card_count": len(cards),
+                            "existing_count": existing_count or 0,
+                            "new_cards_count": len(new_ids),
+                            "new_card_ids": new_ids,
+                            "is_open_ended": True,
+                            "is_reconciliation": True,
+                        })
+                continue
+
+            # Skip historical pre-horizon sets absent from existing baseline.
+            if code not in ctx.existing_sets and not is_open_ended and released_at is not None and released_at < ctx.baseline_horizon:
+                continue
 
             # Exclude known catalog-only sets from blocking readiness checks
             if code in ctx.known_catalog_only_sets:
@@ -588,9 +611,19 @@ class ScryfallAdapter(UpstreamAdapter):
             ]
             target_size = printed_size if printed_size is not None else (len(cards) if bulk_cards_by_set is not None else card_count)
             size_ready = len(scannable_candidates) >= target_size
-            # When using bulk data and set is already released, foreign-only/unprinted collector slots may leave
-            # len(en_paper) < printed_size; treat full image coverage on released EN paper cards as ready.
-            released_bulk_ready = bulk_cards_by_set is not None and date_ready and len(scannable_candidates) > 0
+            # When using bulk data, only treat a released set below printed_size as complete after a 14-day
+            # grace window AND at least 90% coverage (prevents shipping 20/250 partial sets on release day).
+            if printed_size is not None and printed_size >= ctx.min_full_set_cards:
+                min_released_bulk = max(ctx.min_full_set_cards, int((printed_size * 90 + 99) // 100))
+                released_bulk_ready = (
+                    bulk_cards_by_set is not None
+                    and date_ready
+                    and released_at is not None
+                    and (ctx.today - released_at).days >= 14
+                    and len(scannable_candidates) >= min_released_bulk
+                )
+            else:
+                released_bulk_ready = bulk_cards_by_set is not None and date_ready and len(scannable_candidates) > 0
             images_complete = len(missing_imgs) == 0
 
             # Require FULL set completeness (never mark a 1/100 partial spoiler set ready even if released_at <= today).
@@ -769,10 +802,19 @@ class TcgdexAdapter(UpstreamAdapter):
             existing_ids = ctx.existing_card_ids.get(local_id, frozenset())
 
             is_open_ended = local_id.lower() in POKEMON_OPEN_ENDED_PROMO_SETS or remote_id.lower() in POKEMON_OPEN_ENDED_PROMO_SETS
+            is_reconciling_existing = False
 
-            # Freeze already-shipped non-promo expansion sets.
+            # Check already-shipped non-promo sets for newly added cards (e.g. secret rares added late in TCGdex).
             if local_id in ctx.existing_sets and not is_open_ended:
-                continue
+                has_unseen_stub = any(
+                    isinstance(cs, Mapping)
+                    and f"{local_id}-{tcgdex_puller.local_number(str(cs.get('localId') or '').strip())}" not in existing_ids
+                    for cs in card_stubs
+                )
+                if not has_unseen_stub:
+                    continue
+                is_open_ended = True
+                is_reconciling_existing = True
 
             # Skip historical pre-horizon sets absent from existing baseline (before amber check / image probing).
             if not is_mapped and local_id not in ctx.existing_sets and not is_open_ended and release_date is not None and release_date < ctx.baseline_horizon:
@@ -788,12 +830,13 @@ class TcgdexAdapter(UpstreamAdapter):
                 continue
 
             # Count scannable cards via TCGdex image OR Scrydex fallback mapping.
-            # Only probe images for new post-horizon non-promo sets OR new card IDs in open-ended promo sets.
+            # Only probe images for new post-horizon non-promo sets OR new card IDs in open-ended/reconciling sets.
             scannable_count = 0
             tcgdex_image_count = 0
             scrydex_fallback_count = 0
             missing_image_cards: list[str] = []
             new_promo_ids: list[str] = []
+            new_remote_ids: list[str] = []
 
             for cstub in card_stubs:
                 if not isinstance(cstub, Mapping):
@@ -801,6 +844,7 @@ class TcgdexAdapter(UpstreamAdapter):
                 raw_local = str(cstub.get("localId") or "").strip()
                 norm_num = tcgdex_puller.local_number(raw_local)
                 cid = f"{local_id}-{norm_num}"
+                remote_cid = str(cstub.get("id") or "").strip()
                 if is_open_ended and cid in existing_ids:
                     scannable_count += 1
                     continue
@@ -817,6 +861,8 @@ class TcgdexAdapter(UpstreamAdapter):
                     scannable_count += 1
                     if is_open_ended:
                         new_promo_ids.append(cid)
+                        if remote_cid:
+                            new_remote_ids.append(remote_cid)
                 else:
                     sid, scrydex_urls = tcgdex_puller.scrydex_image_candidates(
                         cid,
@@ -829,14 +875,17 @@ class TcgdexAdapter(UpstreamAdapter):
                         scannable_count += 1
                         if is_open_ended:
                             new_promo_ids.append(cid)
+                            if remote_cid:
+                                new_remote_ids.append(remote_cid)
                     else:
                         missing_image_cards.append(cid)
 
             if is_open_ended:
                 new_promo_ids.sort()
+                new_remote_ids.sort()
                 if not new_promo_ids:
                     continue
-                open_ended_candidates.append({
+                cand_entry: dict[str, Any] = {
                     "set_id": local_id,
                     "remote_set_id": remote_id,
                     "name": str(detail.get("name") or local_id),
@@ -847,7 +896,11 @@ class TcgdexAdapter(UpstreamAdapter):
                     "existing_count": existing_count or 0,
                     "new_cards_count": len(new_promo_ids),
                     "new_card_ids": new_promo_ids,
-                })
+                    "new_remote_card_ids": new_remote_ids,
+                }
+                if is_reconciling_existing:
+                    cand_entry["is_reconciliation"] = True
+                open_ended_candidates.append(cand_entry)
                 continue
 
             official_target = official_count if official_count > 0 else len(card_stubs)
@@ -863,6 +916,13 @@ class TcgdexAdapter(UpstreamAdapter):
                         if isinstance(cstub, Mapping)
                     )
                     new_ids = [cid for cid in new_ids if cid not in existing_ids]
+                    small_remote_ids = sorted(
+                        str(cstub.get("id") or "").strip()
+                        for cstub in card_stubs
+                        if isinstance(cstub, Mapping)
+                        and str(cstub.get("id") or "").strip()
+                        and f"{local_id}-{tcgdex_puller.local_number(str(cstub.get('localId') or '').strip())}" not in existing_ids
+                    )
                     if new_ids:
                         open_ended_candidates.append({
                             "set_id": local_id,
@@ -875,6 +935,7 @@ class TcgdexAdapter(UpstreamAdapter):
                             "existing_count": existing_count or 0,
                             "new_cards_count": len(new_ids),
                             "new_card_ids": new_ids,
+                            "new_remote_card_ids": small_remote_ids,
                         })
                     continue
                 ready_full_sets.append({

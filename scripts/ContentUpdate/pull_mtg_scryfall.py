@@ -1167,10 +1167,20 @@ def ingest_mtg_catalog(
         )
         ordered_cards.sort(key=lambda item: str(item["id"]))
 
+        pulled_ids = {rec["id"] for rec in pulled_records}
+        is_open_ended_pull = bool(
+            readiness is not None
+            and any(
+                item.get("set_id") == set_code and item.get("is_open_ended")
+                for item in readiness.get("ready_sets", ())
+            )
+        )
         for rec in ordered_cards:
             cid = rec["id"]
             total_cards += 1
             non_priceable_cards += int(bool(rec.get("isNonPriceable")))
+            if is_open_ended_pull and cid not in pulled_ids:
+                continue
             imgs = rec.get("images") or {}
             front_url = imgs.get("normal") or imgs.get("large") or imgs.get("small")
             front_file = images_dir / disk_filename_for_card(

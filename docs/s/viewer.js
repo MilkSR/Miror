@@ -908,7 +908,13 @@
   }
 
   function isFresherOrEqual(next, current) {
-    return !current || (next.updated.USD >= current.updated.USD && next.updated.EUR >= current.updated.EUR)
+    if (!current) return true
+    if (next.updated.USD < current.updated.USD || next.updated.EUR < current.updated.EUR) return false
+    if (Number.isInteger(current.contentVersion) && current.contentVersion > 0 &&
+        Number.isInteger(next.contentVersion) && next.contentVersion < current.contentVersion) {
+      return false
+    }
+    return true
   }
 
   async function readCachedPriceSnapshot(url) {

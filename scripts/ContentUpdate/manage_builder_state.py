@@ -507,6 +507,14 @@ def verify_local_state(storage_dir: Path, game: str, *, require_anchors: bool = 
             raise BuilderStateError(f"anchor_manifest.json has zero anchors: {am_path}")
         if am_doc.get("anchorCount") != len(anchors) or anchor_info.get("anchorCount") != len(anchors):
             raise BuilderStateError(f"Inconsistent anchor count: {am_path}")
+        if (
+            isinstance(anchor_info.get("idsSha256"), str)
+            and anchor_info["idsSha256"]
+            and isinstance(am_doc.get("idsSha256"), str)
+            and am_doc["idsSha256"]
+            and am_doc["idsSha256"] != anchor_info["idsSha256"]
+        ):
+            raise BuilderStateError(f"Inconsistent anchor idsSha256: {am_path}")
         total = am_doc.get("galleryTotalRows")
         seen = set()
         for entry in anchors:
@@ -528,6 +536,216 @@ def verify_local_state(storage_dir: Path, game: str, *, require_anchors: bool = 
             if not isinstance(expected, str) or sha256_file(img_path) != expected.lower():
                 raise BuilderStateError(f"Anchor image SHA-256 mismatch for {img_file!r}")
     return {"ok": True, "game": game, "version": latest.get("version"), "archiveSha256": actual_sha}
+
+
+def write_promotion_receipt(
+    *,
+    storage_dir: Path,
+    game: str,
+    baseline_version: int,
+    version: int,
+    candidate_sha256: str,
+    candidate_bundle_key: str,
+    manifest_path: Path,
+) -> dict[str, Any]:
+    """Write a digest-bound promotion receipt into ``<storage_dir>/<game>/promotion_receipt.json``."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    pack_entry = (manifest.get("packs") or {}).get(game)
+    if not isinstance(pack_entry, Mapping):
+        raise BuilderStateError(f"Manifest missing pack entry for {game}: {manifest_path}")
+    if int(pack_entry.get("version") or 0) != version:
+        raise BuilderStateError(
+            f"Manifest {game} version {pack_entry.get('version')} does not match receipt version {version}"
+        )
+    pack_files: dict[str, dict[str, Any]] = {}
+    for item in pack_entry.get("files") or ():
+        if not isinstance(item, Mapping) or not item.get("name"):
+            continue
+        sha = str(item.get("rawSha256") or item.get("sha256") or "").strip().lower()
+        size = int(item.get("rawBytes") or item.get("bytes") or 0)
+        if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha) or size <= 0:
+            raise BuilderStateError(
+                f"Invalid digest/size in manifest for {game}/{item.get('name')}: sha={sha!r} size={size}"
+            )
+        pack_files[str(item["name"])] = {
+            "sha256": sha,
+            "bytes": size,
+        }
+    if not pack_files:
+        raise BuilderStateError(f"Manifest {game} entry has no pack files: {manifest_path}")
+    receipt = {
+        "schemaVersion": 1,
+        "game": game,
+        "baselineVersion": int(baseline_version),
+        "version": int(version),
+        "candidateSha256": str(candidate_sha256).lower(),
+        "candidateBundleKey": str(candidate_bundle_key),
+        "packFiles": pack_files,
+        "createdAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+    }
+    game_dir = storage_dir.resolve() / game
+    game_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(game_dir / "promotion_receipt.json", receipt)
+    return receipt
+
+
+def reconcile_pending_state(
+    *,
+    storage_dir: Path,
+    game: str,
+    live_manifest_path: Path,
+    r2_bucket: str | None = None,
+    pending_candidate_out: Path | None = None,
+    verify_live_signature: bool = True,
+    r2_write: bool = True,
+) -> dict[str, Any]:
+    """Reconcile an interrupted promotion between private builder state and live public manifest.
+
+    If live public manifest is already at ``local_ver + 1`` AND ``pending-v{local_ver + 1}`` exists
+    with a digest-bound ``promotion_receipt.json`` matching the live signed pack files, promotes
+    ``pending-v{live_ver}`` into ``<storage_dir>/<game>/`` (and R2 when writable).
+
+    If live public manifest is still at ``local_ver`` and ``pending-v{local_ver + 1}/promotion_receipt.json``
+    exists, emits the receipt to ``pending_candidate_out`` so Job 1 can reuse the exact candidate
+    bundle instead of rebuilding volatile timestamps.
+    """
+    game_dir = storage_dir.resolve() / game
+    latest_path = game_dir / "latest.json"
+    if not latest_path.is_file():
+        return {"action": "skip", "reason": "no_local_latest", "game": game}
+    local_latest = json.loads(latest_path.read_text(encoding="utf-8"))
+    local_ver = int(local_latest.get("version") or 0)
+    if not live_manifest_path.is_file():
+        return {"action": "skip", "reason": "no_live_manifest", "game": game, "localVersion": local_ver}
+    live_manifest = json.loads(live_manifest_path.read_text(encoding="utf-8"))
+    live_entry = (live_manifest.get("packs") or {}).get(game)
+    if not isinstance(live_entry, Mapping):
+        return {"action": "skip", "reason": "game_absent_in_live_manifest", "game": game, "localVersion": local_ver}
+    live_ver = int(live_entry.get("version") or 0)
+    pending_ver = local_ver + 1
+    pending_dir = game_dir / f"pending-v{pending_ver}"
+    receipt_path = pending_dir / "promotion_receipt.json"
+
+    if live_ver == local_ver:
+        if receipt_path.is_file() and pending_candidate_out is not None:
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if (
+                receipt.get("game") == game
+                and int(receipt.get("baselineVersion") or 0) == local_ver
+                and int(receipt.get("version") or 0) == pending_ver
+                and receipt.get("candidateSha256")
+                and receipt.get("candidateBundleKey")
+            ):
+                atomic_write_json(pending_candidate_out, receipt)
+                return {
+                    "action": "reuse_candidate",
+                    "game": game,
+                    "localVersion": local_ver,
+                    "pendingVersion": pending_ver,
+                    "candidateSha256": receipt["candidateSha256"],
+                    "candidateBundleKey": receipt["candidateBundleKey"],
+                }
+        return {"action": "noop", "game": game, "localVersion": local_ver, "liveVersion": live_ver}
+
+    if live_ver != pending_ver:
+        return {
+            "action": "divergent",
+            "game": game,
+            "localVersion": local_ver,
+            "liveVersion": live_ver,
+        }
+    if not (pending_dir / "latest.json").is_file() or not receipt_path.is_file():
+        return {
+            "action": "missing_pending_receipt",
+            "game": game,
+            "localVersion": local_ver,
+            "liveVersion": live_ver,
+        }
+
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if (
+        receipt.get("game") != game
+        or int(receipt.get("baselineVersion") or 0) != local_ver
+        or int(receipt.get("version") or 0) != live_ver
+    ):
+        raise BuilderStateError(f"Pending promotion receipt mismatch for {game}-v{live_ver}")
+
+    live_files: dict[str, dict[str, Any]] = {}
+    for f in live_entry.get("files") or ():
+        if not isinstance(f, Mapping) or not f.get("name"):
+            continue
+        sha = str(f.get("rawSha256") or f.get("sha256") or "").strip().lower()
+        size = int(f.get("rawBytes") or f.get("bytes") or 0)
+        if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha) or size <= 0:
+            raise BuilderStateError(
+                f"Invalid digest/size in live manifest for {game}/{f.get('name')}: sha={sha!r} size={size}"
+            )
+        live_files[str(f["name"])] = {"sha256": sha, "bytes": size}
+    expected_files = receipt.get("packFiles") or {}
+    if not expected_files or live_files != expected_files:
+        raise BuilderStateError(
+            f"Live manifest pack files for {game}-v{live_ver} do not match pending promotion receipt"
+        )
+
+    # Verify the pending state directory is complete and self-consistent.
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        shutil.copytree(pending_dir, tmp_root / game)
+        verify_local_state(tmp_root, game, require_anchors=True)
+        if verify_live_signature:
+            import ci_candidate
+
+            ci_candidate.baseline(live_manifest_path, tmp_root / "live_pack", game, live_ver)
+
+    # Promote files locally (latest.json last, excluding promotion_receipt.json).
+    pending_files = [
+        p for p in sorted(pending_dir.rglob("*"), key=lambda p: (p.name == "latest.json", p))
+        if p.is_file() and p.name != "promotion_receipt.json"
+    ]
+    for src in pending_files:
+        rel = src.relative_to(pending_dir)
+        dest = game_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+    shutil.rmtree(pending_dir, ignore_errors=True)
+    verify_local_state(storage_dir, game, require_anchors=True)
+
+    r2_promoted = False
+    if r2_bucket and r2_write:
+        env = dict(os.environ)
+        env.setdefault("AWS_DEFAULT_REGION", "auto")
+        env.setdefault("AWS_REQUEST_CHECKSUM_CALCULATION", "when_required")
+        if not env.get("AWS_ACCESS_KEY_ID") and env.get("R2_ACCESS_KEY_ID"):
+            env["AWS_ACCESS_KEY_ID"] = env["R2_ACCESS_KEY_ID"]
+        if not env.get("AWS_SECRET_ACCESS_KEY") and env.get("R2_SECRET_ACCESS_KEY"):
+            env["AWS_SECRET_ACCESS_KEY"] = env["R2_SECRET_ACCESS_KEY"]
+        endpoint = env.get("R2_ENDPOINT_URL")
+        if endpoint and env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
+            base_prefix = f"s3://{r2_bucket.strip('/')}/builder-state/{game}"
+            for p in sorted(game_dir.rglob("*"), key=lambda x: (x.name == "latest.json", x)):
+                if not p.is_file() or f"pending-v{live_ver}" in p.parts:
+                    continue
+                rel = p.relative_to(game_dir).as_posix()
+                subprocess.run(
+                    ["aws", "s3", "cp", str(p), f"{base_prefix}/{rel}", "--endpoint-url", endpoint],
+                    check=True,
+                    env=env,
+                )
+            subprocess.run(
+                ["aws", "s3", "rm", f"{base_prefix}/pending-v{live_ver}/", "--recursive", "--endpoint-url", endpoint],
+                check=True,
+                env=env,
+            )
+            r2_promoted = True
+
+    print(f"Reconciled builder state for {game} from v{local_ver} to already-published v{live_ver}", file=sys.stderr)
+    return {
+        "action": "reconciled",
+        "game": game,
+        "fromVersion": local_ver,
+        "toVersion": live_ver,
+        "r2Promoted": r2_promoted,
+    }
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -563,6 +781,24 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p_ext.add_argument("--storage-dir", type=Path, required=True)
     p_ext.add_argument("--game", required=True)
     p_ext.add_argument("--dest-dir", type=Path, required=True)
+
+    p_rec_w = sub.add_parser("write-receipt", help="Write digest-bound promotion_receipt.json for pre-publish staging")
+    p_rec_w.add_argument("--storage-dir", type=Path, required=True)
+    p_rec_w.add_argument("--game", required=True)
+    p_rec_w.add_argument("--baseline-version", type=int, required=True)
+    p_rec_w.add_argument("--version", type=int, required=True)
+    p_rec_w.add_argument("--candidate-sha256", required=True)
+    p_rec_w.add_argument("--candidate-bundle-key", required=True)
+    p_rec_w.add_argument("--manifest", type=Path, required=True)
+
+    p_reconcile = sub.add_parser("reconcile", help="Reconcile pending-v<N+1> state against live packs-manifest.json")
+    p_reconcile.add_argument("--storage-dir", type=Path, required=True)
+    p_reconcile.add_argument("--game", required=True)
+    p_reconcile.add_argument("--live-manifest", type=Path, required=True)
+    p_reconcile.add_argument("--r2-bucket", default=None)
+    p_reconcile.add_argument("--pending-candidate-out", type=Path, default=None)
+    p_reconcile.add_argument("--skip-live-signature", action="store_true")
+    p_reconcile.add_argument("--local-only", action="store_true")
 
     return parser.parse_args(argv)
 
@@ -604,6 +840,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             arch_path = game_dir / str(latest["catalogArchive"]["file"])
             extracted = extract_catalog_archive(arch_path, args.dest_dir)
             print(json.dumps({"extracted": extracted, "count": len(extracted)}, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "write-receipt":
+            res = write_promotion_receipt(
+                storage_dir=args.storage_dir,
+                game=args.game,
+                baseline_version=args.baseline_version,
+                version=args.version,
+                candidate_sha256=args.candidate_sha256,
+                candidate_bundle_key=args.candidate_bundle_key,
+                manifest_path=args.manifest,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "reconcile":
+            res = reconcile_pending_state(
+                storage_dir=args.storage_dir,
+                game=args.game,
+                live_manifest_path=args.live_manifest,
+                r2_bucket=args.r2_bucket,
+                pending_candidate_out=args.pending_candidate_out,
+                verify_live_signature=not args.skip_live_signature,
+                r2_write=not args.local_only,
+            )
+            print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
         raise BuilderStateError(f"Unknown command: {args.command}")
     except (BuilderStateError, OSError, ValueError, json.JSONDecodeError) as exc:

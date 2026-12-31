@@ -108,8 +108,28 @@ jobs:
           curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/amber-work/existing-packs-manifest.json
 
       - name: Recheck live baseline and rerun verify_content_release.py with the same detector flags
+        id: pre_publish_check
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
         run: |
           set -euo pipefail
+          python scripts/ContentUpdate/manage_builder_state.py reconcile \
+            --storage-dir /tmp/builder-state \
+            --game "$GAME" \
+            --live-manifest /tmp/amber-work/existing-packs-manifest.json \
+            --r2-bucket "$BUILDER_STATE_BUCKET" > /tmp/reconcile-result.json
+          REC_ACTION="$(python -c "import json; print(json.load(open('/tmp/reconcile-result.json')).get('action',''))")"
+          if [ "$REC_ACTION" = "reconciled" ]; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "Private state reconciled to already-published ${GAME}-v${NEXT_VER}."
+            exit 0
+          fi
+          echo "already_published=false" >> "$GITHUB_OUTPUT"
           python scripts/ContentUpdate/ci_candidate.py baseline "$GAME" "$BASE_VER" \
             /tmp/amber-work/existing-packs-manifest.json "/tmp/baseline/$GAME"
           python scripts/ContentUpdate/ci_candidate.py verify "$GAME" "$BASE_VER" \
@@ -117,20 +137,14 @@ jobs:
           python -c "import json,sys; sys.exit(json.load(open('/tmp/amber-recheck.json'))['verdict'] != 'AMBER')"
 
       - name: Record approval
+        if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
           APPROVAL_REASON: ${{ inputs.approval_reason }}
         run: |
           python -c 'import json,os; print("Approved by MilkSR", json.dumps(os.environ["APPROVAL_REASON"]))'
 
-      - name: Check private state writer configuration before promotion
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
-        run: |
-          set -euo pipefail
-          : "${AWS_ACCESS_KEY_ID:?Missing private state writer}" "${AWS_SECRET_ACCESS_KEY:?Missing private state writer}"
-
       - name: Sign verified candidate
+        if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
           MIROR_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.MIROR_SIGNING_PRIVATE_KEY_PEM }}
           MIROR_SIGNING_KEY_ID: ${{ secrets.MIROR_SIGNING_KEY_ID }}
@@ -140,6 +154,7 @@ jobs:
             --pack-id "$GAME" --version "$NEXT_VER" --format-gen 1
 
       - name: Prepare publication and verify next private state locally
+        if: steps.pre_publish_check.outputs.already_published != 'true'
         run: |
           set -euo pipefail
           python scripts/ContentUpdate/build_release_changelog.py \
@@ -178,8 +193,32 @@ jobs:
             $REG_ARG \
             $FEATS_ARG
           python scripts/ContentUpdate/manage_builder_state.py verify --storage-dir /tmp/new-state --game "$GAME" --require-anchors
+          python scripts/ContentUpdate/manage_builder_state.py write-receipt \
+            --storage-dir /tmp/new-state \
+            --game "$GAME" \
+            --baseline-version "$BASE_VER" \
+            --version "$NEXT_VER" \
+            --candidate-sha256 "$EXPECTED" \
+            --candidate-bundle-key "candidates/${ARTIFACT_RUN_ID}/${GAME}/candidate-bundle.tar.gz" \
+            --manifest /tmp/amber-work/packs-manifest.json
+
+      - name: Stage verified next private state to pending-vN before public publish
+        if: steps.pre_publish_check.outputs.already_published != 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
+        run: |
+          set -euo pipefail
+          aws s3 sync "/tmp/new-state/$GAME/" \
+            "s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/pending-v${NEXT_VER}/" \
+            --delete --endpoint-url "$R2_ENDPOINT_URL"
 
       - name: Publish signed pack to public origins
+        if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
@@ -203,6 +242,7 @@ jobs:
             --extra-release-asset "/tmp/amber-work/${GAME}-v${NEXT_VER}.json"
 
       - name: Advance private state before changelogs or downstream jobs
+        if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
@@ -213,8 +253,10 @@ jobs:
         run: |
           set -euo pipefail
           target="s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}"
-          aws s3 cp "/tmp/new-state/$GAME/" "$target/" --recursive --exclude latest.json --endpoint-url "$R2_ENDPOINT_URL"
+          aws s3 cp "/tmp/new-state/$GAME/" "$target/" --recursive \
+            --exclude latest.json --exclude promotion_receipt.json --endpoint-url "$R2_ENDPOINT_URL"
           aws s3 cp "/tmp/new-state/$GAME/latest.json" "$target/latest.json" --endpoint-url "$R2_ENDPOINT_URL"
+          aws s3 rm "$target/pending-v${NEXT_VER}/" --recursive --endpoint-url "$R2_ENDPOINT_URL"
           aws s3 cp "/tmp/amber-work/${GAME}-v${NEXT_VER}.md" \
             "s3://${BUILDER_STATE_BUCKET}/changelogs/${GAME}-v${NEXT_VER}.md" \
             --endpoint-url "${R2_ENDPOINT_URL}"
@@ -223,6 +265,7 @@ jobs:
             --endpoint-url "${R2_ENDPOINT_URL}"
 
       - name: Record builder changelogs and catalog
+        if: steps.pre_publish_check.outputs.already_published != 'true'
         run: |
           set -euo pipefail
           mkdir -p docs/changelogs

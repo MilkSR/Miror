@@ -33,8 +33,10 @@ Miror is being made source available in stages. **Only Miror Link is currently
 source available in this repository**, together with the narrow collection
 manifest and signed-content boundaries needed for its peer-facing behavior.
 
-This is the production Miror Link implementation used by the application, not a
-separate demonstration or simplified reference version. The rest of the Miror
+This snapshot reflects the `0.17.x` single-pack (`content-vN`, `#miror-sig-v1`)
+Miror Link release line; `1.0` extends Link content relay to per-game
+`#miror-sig-v2` packs (`<game>-v<N>`, up to 384/512 MiB) while preserving nearby
+collection-browsing compatibility with `0.17.x` devices. The rest of the Miror
 application (including the scanner, general collection-management code, and most
 application screens) remains private for now.
 

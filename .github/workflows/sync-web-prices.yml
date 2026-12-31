@@ -113,6 +113,9 @@ jobs:
         run: |
           set -euo pipefail
           args=(--preflight-output "$GITHUB_OUTPUT")
+          if [[ -n "${R2_PUBLIC_BASE_URL:-}" ]]; then
+            args+=(--check-r2-base-url "$R2_PUBLIC_BASE_URL")
+          fi
           for pair in "previous-prices:prices.json" "previous-prices-v2:prices-v2.json" "packs-manifest:packs-manifest.json"; do
             if [[ -f "$STATE/${pair#*:}" ]]; then args+=("--${pair%%:*}" "$STATE/${pair#*:}"); fi
           done
@@ -123,42 +126,42 @@ jobs:
 
       - name: Cache parsed TCGdex card metadata
         if: steps.preflight.outputs.changed == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.tcgdex_key }}.json.gz
           key: web-prices-${{ steps.preflight.outputs.tcgdex_key }}
 
       - name: Cache Pokemon TCGplayer USD index
         if: steps.preflight.outputs.changed == 'true' && inputs.refetch_usd != true
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.usd_key }}.json.gz
           key: web-prices-${{ steps.preflight.outputs.usd_key }}
 
       - name: Cache Pokemon Cardmarket EUR guide
         if: steps.preflight.outputs.changed == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.eur_key }}.json.gz
           key: web-prices-${{ steps.preflight.outputs.eur_key }}
 
       - name: Cache Magic TCGplayer USD index
         if: steps.preflight.outputs.changed == 'true' && steps.preflight.outputs.mtg_usd_key != '' && inputs.refetch_usd != true
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.mtg_usd_key }}.json.gz
           key: web-prices-${{ steps.preflight.outputs.mtg_usd_key }}
 
       - name: Cache Magic Cardmarket EUR guide
         if: steps.preflight.outputs.changed == 'true' && steps.preflight.outputs.mtg_eur_key != ''
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.mtg_eur_key }}.json.gz
           key: web-prices-${{ steps.preflight.outputs.mtg_eur_key }}
 
       - name: Cache Magic pack product-ID map (per mtg cards.db SHA-256)
         if: steps.preflight.outputs.changed == 'true' && steps.preflight.outputs.mtg_map_key != ''
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/price-cache/${{ steps.preflight.outputs.mtg_map_key }}.json.gz
           key: web-prices-${{ steps.preflight.outputs.mtg_map_key }}
@@ -197,7 +200,11 @@ jobs:
             # (prices-v2.json is all-or-nothing); 0.17.x users still receive today's prices.json.
             if [[ ! -f "$folder/prices-v2.json" && -f "$STATE/prices-v2.json" ]]; then
               cp "$STATE/prices-v2.json" "$folder/prices-v2.json"
-              rm -rf "$folder/history"; cp -R "$STATE/history" "$folder/history"
+              # Preserve newly computed Pokemon history entries while keeping prior sibling files.
+              mkdir -p "$folder/history"
+              if [[ -d "$STATE/history" ]]; then
+                cp -Rn "$STATE/history/." "$folder/history/"
+              fi
             fi
             if [[ ! -d "$folder/ck" && -d "$STATE/ck" ]]; then
               cp -R "$STATE/ck" "$folder/ck"
@@ -206,6 +213,60 @@ jobs:
               cp "$STATE/packs-manifest.json" "$folder/packs-manifest.json"
             fi
             echo "folder=$folder" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Repair stale R2 primary CDN from GitHub web-prices
+        id: r2_repair
+        if: steps.preflight.outputs.changed != 'true' && steps.preflight.outputs.r2_repair == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET_NAME || 'miror-cdn' }}
+          STATE: ${{ steps.state.outputs.dir }}
+        run: |
+          set -euo pipefail
+          : "${R2_ENDPOINT_URL:?R2 endpoint must be configured}"
+          if [[ -d "$STATE/history" ]]; then
+            aws s3 sync "$STATE/history" "s3://$R2_BUCKET/prices/history" --delete \
+              --endpoint-url "$R2_ENDPOINT_URL" \
+              --cache-control "public, max-age=3600" --content-type "application/gzip"
+          fi
+          if [[ -d "$STATE/prices" ]]; then
+            if [[ -f "$STATE/prices/fx.json" ]]; then
+              aws s3 cp "$STATE/prices/fx.json" "s3://$R2_BUCKET/prices/fx.json" \
+                --endpoint-url "$R2_ENDPOINT_URL" \
+                --cache-control "public, max-age=60, must-revalidate" \
+                --content-type "application/json; charset=utf-8"
+            fi
+            for game_feed in "$STATE"/prices/*/prices-v1.json; do
+              if [[ ! -f "$game_feed" ]]; then continue; fi
+              game=$(basename "$(dirname "$game_feed")")
+              aws s3 cp "$game_feed" "s3://$R2_BUCKET/prices/$game/prices-v1.json" \
+                --endpoint-url "$R2_ENDPOINT_URL" \
+                --cache-control "public, max-age=60, must-revalidate" \
+                --content-type "application/json; charset=utf-8"
+            done
+            if [[ -f "$STATE/prices/manifest.json" ]]; then
+              aws s3 cp "$STATE/prices/manifest.json" "s3://$R2_BUCKET/prices/manifest.json" \
+                --endpoint-url "$R2_ENDPOINT_URL" \
+                --cache-control "public, max-age=60, must-revalidate" \
+                --content-type "application/json; charset=utf-8"
+            fi
+          fi
+          for name in prices-v2.json prices.json; do
+            if [[ ! -f "$STATE/$name" ]]; then continue; fi
+            aws s3 cp "$STATE/$name" "s3://$R2_BUCKET/prices/$name" \
+              --endpoint-url "$R2_ENDPOINT_URL" \
+              --cache-control "public, max-age=60, must-revalidate" \
+              --content-type "application/json; charset=utf-8"
+          done
+          if [[ -f "$STATE/prices-v2.json" ]]; then
+            python3 -B .github/scripts/sync_web_prices.py \
+              --expect-v2 "$STATE/prices-v2.json" \
+              --verify-published "$R2_PUBLIC_BASE_URL/prices/prices-v2.json?repair=$GITHUB_RUN_ID"
           fi
 
       - name: Publish to Cloudflare R2 primary CDN (history, then prices-v2.json, then prices.json)
@@ -287,8 +348,33 @@ jobs:
           git commit -m "Update daily web price snapshot"
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
-          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
-            git push --force-with-lease="refs/heads/web-prices:$EXPECTED" origin HEAD:refs/heads/web-prices
+          lease="$EXPECTED"
+          pushed=false
+          for attempt in 1 2 3; do
+            if GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+              git push --force-with-lease="refs/heads/web-prices:$lease" origin HEAD:refs/heads/web-prices; then
+              pushed=true
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then break; fi
+            sleep $((attempt * 2))
+            head=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+              git ls-remote --refs origin refs/heads/web-prices)
+            lease=${head%%[[:space:]]*}
+            if [[ -n "$lease" ]]; then
+              GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
+                git fetch --no-tags --depth=1 origin "$lease"
+              if git cat-file -e "$lease:packs-manifest.json" 2>/dev/null; then
+                git show "$lease:packs-manifest.json" > packs-manifest.json
+                git add -- packs-manifest.json
+                git commit --amend --no-edit
+              fi
+            fi
+          done
+          if [[ "$pushed" != true ]]; then
+            echo "::error title=web-prices push failed::Could not fast-forward/lease-update web-prices after 3 attempts."
+            exit 1
+          fi
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Verify both origins serve the new prices-v2.json sources

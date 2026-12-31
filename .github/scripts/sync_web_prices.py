@@ -1472,15 +1472,31 @@ def inspect_upstream(args, repo=None):
 
 def load_pokemon_eur(up, cache_dir):
     sources = up.snapshot["sources"]
-    eur_cache = cache_dir / f"eur-{cache_token(sources['cardmarketCreatedAt'])}.json.gz" if cache_dir else None
+    expected_created = sources["cardmarketCreatedAt"]
+    published_created = up.previous["sources"].get("cardmarketCreatedAt") if up.previous else None
+    eur_cache = cache_dir / f"eur-{cache_token(expected_created)}.json.gz" if cache_dir else None
     cached = read_gzip_json(eur_cache)
-    if isinstance(cached, dict) and cached:
-        print(f"Restored {len(cached):,} Cardmarket products from cache", flush=True)
-        return {int(k): v for k, v in cached.items()}, None
+    if (
+        isinstance(cached, dict)
+        and isinstance(cached.get("createdAt"), str)
+        and cached["createdAt"].strip()
+        and isinstance(cached.get("products"), dict)
+        and cached["products"]
+        and cache_token(cached["createdAt"]) == cache_token(expected_created)
+        and (not published_created or source_time(cached["createdAt"]) >= source_time(published_created))
+    ):
+        print(f"Restored {len(cached['products']):,} Cardmarket products from cache", flush=True)
+        return {int(k): v for k, v in cached["products"].items()}, cached["createdAt"]
     guide = up.preloaded_guide if up.preloaded_guide is not None else download_json_stream(GUIDE)
+    actual_created = str(guide.get("createdAt") or "").strip()
+    if not actual_created:
+        raise ValueError("Cardmarket guide missing createdAt")
+    if published_created and source_time(actual_created) < source_time(published_created):
+        raise ValueError(f"Cardmarket full download regressed: {actual_created} predates {published_created}")
     eur = {row["idProduct"]: row for row in guide["priceGuides"]}
-    write_gzip_json(eur_cache, eur)
-    return eur, guide.get("createdAt")
+    actual_cache = cache_dir / f"eur-{cache_token(actual_created)}.json.gz" if cache_dir else None
+    write_gzip_json(actual_cache, {"createdAt": actual_created, "products": eur})
+    return eur, actual_created
 
 
 def load_pokemon_usd(up, cache_dir, refetch):
@@ -1506,15 +1522,31 @@ def load_mtg_usd(up, cache_dir, refetch):
 
 
 def load_mtg_eur(up, cache_dir):
-    cache = cache_dir / f"eur-mtg-{cache_token(up.mtg_created)}.json.gz" if cache_dir else None
+    expected_created = up.mtg_created
+    published_created = up.previous_v2["sources"].get("cardmarketMtgCreatedAt") if up.previous_v2 else None
+    cache = cache_dir / f"eur-mtg-{cache_token(expected_created)}.json.gz" if cache_dir else None
     cached = read_gzip_json(cache)
-    if isinstance(cached, dict) and cached:
-        print(f"Restored {len(cached):,} Magic Cardmarket products from cache", flush=True)
-        return {int(k): v for k, v in cached.items()}, None
+    if (
+        isinstance(cached, dict)
+        and isinstance(cached.get("createdAt"), str)
+        and cached["createdAt"].strip()
+        and isinstance(cached.get("products"), dict)
+        and cached["products"]
+        and cache_token(cached["createdAt"]) == cache_token(expected_created)
+        and (not published_created or source_time(cached["createdAt"]) >= source_time(published_created))
+    ):
+        print(f"Restored {len(cached['products']):,} Magic Cardmarket products from cache", flush=True)
+        return {int(k): v for k, v in cached["products"].items()}, cached["createdAt"]
     guide = up.preloaded_mtg_guide if up.preloaded_mtg_guide is not None else download_json_stream(GUIDE_MTG)
+    actual_created = str(guide.get("createdAt") or "").strip()
+    if not actual_created:
+        raise ValueError("Magic Cardmarket guide missing createdAt")
+    if published_created and source_time(actual_created) < source_time(published_created):
+        raise ValueError(f"Magic Cardmarket full download regressed: {actual_created} predates {published_created}")
     eur = mtg_eur_index(guide)
-    write_gzip_json(cache, eur)
-    return eur, guide.get("createdAt")
+    actual_cache = cache_dir / f"eur-mtg-{cache_token(actual_created)}.json.gz" if cache_dir else None
+    write_gzip_json(actual_cache, {"createdAt": actual_created, "products": eur})
+    return eur, actual_created
 
 
 def clone_tcgdex(target):
@@ -1668,7 +1700,12 @@ def verify_per_game_feeds(per_game_dir, min_cards=None):
         if entry.get("path") != rel_path:
             raise ValueError(f"Unexpected path for {game}: {entry.get('path')!r}")
         feed_path = root / game / "prices-v1.json"
-        feed = json.loads(feed_path.read_bytes())
+        feed_bytes = feed_path.read_bytes()
+        feed = json.loads(feed_bytes)
+        if entry.get("sha256") is not None:
+            actual_sha = hashlib.sha256(feed_bytes).hexdigest()
+            if entry["sha256"] != actual_sha:
+                raise ValueError(f"Manifest {game}.sha256 mismatch: {entry['sha256']} != {actual_sha}")
         if list(feed) != PER_GAME_ROOT_KEYS:
             raise ValueError(f"Unexpected key order in {rel_path}: {list(feed)}")
         if feed["schemaVersion"] != V3_SCHEMA or feed["game"] != game:
@@ -1761,6 +1798,7 @@ def emit_per_game_feeds(per_game_dir, up, sources, games, deltas, windows, fx, n
             "cards": game_cards,
         }
         raw = json.dumps(feed, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        feed_sha256 = hashlib.sha256(raw).hexdigest()
         atomic_write(root / game / "prices-v1.json", raw)
         manifest_games[game] = {
             "path": f"prices/{game}/prices-v1.json",
@@ -1771,6 +1809,8 @@ def emit_per_game_feeds(per_game_dir, up, sources, games, deltas, windows, fx, n
             "cards": cov_obj["cards"],
             "usdCards": cov_obj["usdCards"],
             "eurCards": cov_obj["eurCards"],
+            "sha256": feed_sha256,
+            "generatedAt": stamp,
         }
 
     if preserve_games:
@@ -1894,32 +1934,44 @@ def sync(args, repo=None):
     cache_dir = getattr(args, "cache_dir", None)
     sources = up.snapshot["sources"]
     errors = list(up.errors)
+    pokemon_ok = False
     with ThreadPoolExecutor(max_workers=8) as pool:
         f_eur = pool.submit(profile.run, "pokemon.eur", load_pokemon_eur, up, cache_dir)
         f_usd = pool.submit(profile.run, "pokemon.usd", load_pokemon_usd, up, cache_dir, refetch_usd)
         f_tcgdex = pool.submit(profile.run, "pokemon.tcgdex", load_tcgdex_matched, up, repo, cache_dir)
         finish_mtg = build_mtg(up, cache_dir, refetch_usd, profile, pool) if up.mtg and not errors else None
 
-        eur, created = f_eur.result()
-        if created and created != sources["cardmarketCreatedAt"]:
-            sources["cardmarketCreatedAt"] = created
-            up.snapshot["updated"]["EUR"] = utc_day(created)
-        usd = f_usd.result()
-        if not eur or not usd:
-            raise ValueError("Missing price guide")
-        print(f"Loaded {len(usd):,} TCGplayer and {len(eur):,} Cardmarket products", flush=True)
-        matched, skipped, head = f_tcgdex.result()
-        sources["tcgdexCommit"] = head
-        up.snapshot["cards"] = profile.run("pokemon.rows", price_matched_cards, matched, skipped, usd, eur)
+        try:
+            eur, created = f_eur.result()
+            if created and created != sources["cardmarketCreatedAt"]:
+                sources["cardmarketCreatedAt"] = created
+                up.snapshot["updated"]["EUR"] = utc_day(created)
+            usd = f_usd.result()
+            if not eur or not usd:
+                raise ValueError("Missing price guide")
+            print(f"Loaded {len(usd):,} TCGplayer and {len(eur):,} Cardmarket products", flush=True)
+            matched, skipped, head = f_tcgdex.result()
+            sources["tcgdexCommit"] = head
+            up.snapshot["cards"] = profile.run("pokemon.rows", price_matched_cards, matched, skipped, usd, eur)
 
-        # 1) Legacy 0.17.x feed: unchanged schema 1 envelope, strict 0.17.0 validation, written first.
-        raw = json.dumps(up.snapshot, separators=(",", ":"), allow_nan=False).encode()
-        legacy = json.loads(raw)
-        verify_snapshot(legacy, args.min_cards)
-        verify_legacy_017(legacy)
-        atomic_write(args.output, raw)
-        print(f"{len(up.snapshot['cards']):,} cards, {len(raw):,} bytes, "
-              f"{len(gzip.compress(raw, compresslevel=9, mtime=0)):,} bytes gzip -9")
+            # 1) Legacy 0.17.x feed: unchanged schema 1 envelope, strict 0.17.0 validation, written first.
+            raw = json.dumps(up.snapshot, separators=(",", ":"), allow_nan=False).encode()
+            legacy = json.loads(raw)
+            verify_snapshot(legacy, args.min_cards)
+            verify_legacy_017(legacy)
+            atomic_write(args.output, raw)
+            pokemon_ok = True
+            print(f"{len(up.snapshot['cards']):,} cards, {len(raw):,} bytes, "
+                  f"{len(gzip.compress(raw, compresslevel=9, mtime=0)):,} bytes gzip -9")
+        except Exception as exc:  # noqa: BLE001 - isolate Pokemon outage when prior legacy + fresh MTG exist
+            if up.previous is not None and finish_mtg is not None:
+                errors.append(f"Pokemon build failed; keeping prior prices.json: {type(exc).__name__}: {exc}")
+                atomic_write(
+                    args.output,
+                    json.dumps(up.previous, separators=(",", ":"), allow_nan=False).encode("utf-8"),
+                )
+            else:
+                raise
 
         mtg_cards = mtg_dates = None
         if finish_mtg is not None:
@@ -1932,46 +1984,71 @@ def sync(args, repo=None):
     output_v2 = getattr(args, "output_v2", None)
     per_game_dir = getattr(args, "per_game_dir", None)
     history_dir = getattr(args, "history_dir", None) or (Path(output_v2).parent / "history" if output_v2 else None)
-    if output_v2 and not errors:
+    if output_v2 and not errors and pokemon_ok:
         games = {"pokemon": (up.snapshot["cards"], dict(up.snapshot["updated"]))}
         if mtg_cards is not None:
             games["mtg"] = (mtg_cards, mtg_dates)
         prepare_history(getattr(args, "history_source", None), history_dir,
                         seeds=[s for s in (up.previous_v2, up.previous) if s])
-        deltas, windows = profile.run("d7", compute_d7, games, history_dir)
-        fx = profile.run("ecb", fetch_fx, up.previous_v2)
-        v2 = assemble_v2(up, up.v2_sources(), games, deltas, windows, fx=fx)
-        raw_v2 = profile.run("v2.serialize", lambda: json.dumps(v2, separators=(",", ":"), allow_nan=False).encode())
-        minimums = {"pokemon": args.min_cards, "mtg": getattr(args, "min_mtg_cards", MIN_MTG_CARDS)}
-        coverage = profile.run("v2.verify", verify_snapshot_v2, json.loads(raw_v2), minimums)
-        atomic_write(Path(output_v2), raw_v2)
-        v2_written = True
-        print(f"prices-v2.json: {len(v2['cards']):,} cards, {len(raw_v2):,} bytes, "
-              f"{len(gzip.compress(raw_v2, compresslevel=6, mtime=0)):,} bytes gzip -6, "
-              f"{len(deltas):,} d7 rows, coverage {coverage}")
-        if per_game_dir:
-            profile.run("per_game.emit", emit_per_game_feeds, per_game_dir, up, up.v2_sources(), games, deltas, windows, fx)
-            print(f"Per-game feeds written to {per_game_dir}")
-        game_dates = {game: dates for game, (_, dates) in games.items()}
-    else:
-        game_dates = {"pokemon": dict(up.snapshot["updated"])}
-        if up.previous_v2 is not None:
-            game_dates.update({g: m["updated"] for g, m in (up.previous_v2.get("games") or {}).items()
-                               if g != "pokemon" and isinstance(m, dict)})
-        # MTG (or combined) failure must NOT block fresh Pokemon per-game feed emission.
-        if per_game_dir:
-            poke_games = {"pokemon": (up.snapshot["cards"], dict(up.snapshot["updated"]))}
-            poke_history_dir = history_dir or Path(per_game_dir).parent / "history"
-            prepare_history(getattr(args, "history_source", None), poke_history_dir,
-                            seeds=[s for s in (up.previous_v2, up.previous) if s])
-            poke_deltas, poke_windows = profile.run("d7.pokemon", compute_d7, poke_games, poke_history_dir)
+        try:
+            deltas, windows = profile.run("d7", compute_d7, games, history_dir)
             fx = profile.run("ecb", fetch_fx, up.previous_v2)
-            preserve_games = previous_sibling_games(per_game_dir, poke_games)
+            v2 = assemble_v2(up, up.v2_sources(), games, deltas, windows, fx=fx)
+            raw_v2 = profile.run("v2.serialize", lambda: json.dumps(v2, separators=(",", ":"), allow_nan=False).encode())
+            minimums = {"pokemon": args.min_cards, "mtg": getattr(args, "min_mtg_cards", MIN_MTG_CARDS)}
+            coverage = profile.run("v2.verify", verify_snapshot_v2, json.loads(raw_v2), minimums)
+            atomic_write(Path(output_v2), raw_v2)
+            v2_written = True
+            print(f"prices-v2.json: {len(v2['cards']):,} cards, {len(raw_v2):,} bytes, "
+                  f"{len(gzip.compress(raw_v2, compresslevel=6, mtime=0)):,} bytes gzip -6, "
+                  f"{len(deltas):,} d7 rows, coverage {coverage}")
+            if per_game_dir:
+                profile.run("per_game.emit", emit_per_game_feeds, per_game_dir, up, up.v2_sources(), games, deltas, windows, fx)
+                print(f"Per-game feeds written to {per_game_dir}")
+            game_dates = {game: dates for game, (_, dates) in games.items()}
+        except Exception as exc:  # noqa: BLE001 - MTG coverage/v2 errors must not block 0.17.x Pokemon publish
+            errors.append(f"Multi-game v2 validation failed; keeping prior prices-v2.json: {type(exc).__name__}: {exc}")
+            v2_written = False
+
+    if not v2_written:
+        if pokemon_ok:
+            game_dates = {"pokemon": dict(up.snapshot["updated"])}
+            if up.previous_v2 is not None:
+                game_dates.update({g: m["updated"] for g, m in (up.previous_v2.get("games") or {}).items()
+                                   if g != "pokemon" and isinstance(m, dict)})
+            # MTG (or combined) failure must NOT block fresh Pokemon per-game feed emission.
+            if per_game_dir:
+                poke_games = {"pokemon": (up.snapshot["cards"], dict(up.snapshot["updated"]))}
+                poke_history_dir = history_dir or Path(per_game_dir).parent / "history"
+                prepare_history(getattr(args, "history_source", None), poke_history_dir,
+                                seeds=[s for s in (up.previous_v2, up.previous) if s])
+                poke_deltas, poke_windows = profile.run("d7.pokemon", compute_d7, poke_games, poke_history_dir)
+                fx = profile.run("ecb", fetch_fx, up.previous_v2)
+                preserve_games = previous_sibling_games(per_game_dir, poke_games)
+                profile.run(
+                    "per_game.emit", emit_per_game_feeds, per_game_dir, up, up.v2_sources(),
+                    poke_games, poke_deltas, poke_windows, fx, preserve_games=preserve_games,
+                )
+                print(f"Per-game Pokemon feed written to {per_game_dir} (preserved: {sorted(preserve_games)})")
+        elif mtg_cards is not None and per_game_dir:
+            game_dates = {"mtg": dict(mtg_dates)}
+            if up.previous_v2 is not None:
+                game_dates.update({g: m["updated"] for g, m in (up.previous_v2.get("games") or {}).items()
+                                   if g != "mtg" and isinstance(m, dict)})
+            mtg_games = {"mtg": (mtg_cards, dict(mtg_dates))}
+            mtg_history_dir = history_dir or Path(per_game_dir).parent / "history"
+            prepare_history(getattr(args, "history_source", None), mtg_history_dir,
+                            seeds=[s for s in (up.previous_v2, up.previous) if s])
+            mtg_deltas, mtg_windows = profile.run("d7.mtg", compute_d7, mtg_games, mtg_history_dir)
+            fx = profile.run("ecb", fetch_fx, up.previous_v2)
+            preserve_games = previous_sibling_games(per_game_dir, mtg_games)
             profile.run(
                 "per_game.emit", emit_per_game_feeds, per_game_dir, up, up.v2_sources(),
-                poke_games, poke_deltas, poke_windows, fx, preserve_games=preserve_games,
+                mtg_games, mtg_deltas, mtg_windows, fx, preserve_games=preserve_games,
             )
-            print(f"Per-game Pokemon feed written to {per_game_dir} (preserved: {sorted(preserve_games)})")
+            print(f"Per-game MTG feed written to {per_game_dir} (preserved: {sorted(preserve_games)})")
+        else:
+            raise ValueError("; ".join(errors) or "Neither Pokemon nor MTG prices could be built")
 
     ck_refreshed = False
     if output_v2:
@@ -2083,6 +2160,8 @@ def main():
     parser.add_argument("--eur-grace-minutes", type=int, default=DEFAULT_GRACE_MINUTES["EUR"])
     parser.add_argument("--verify-published", action="append", default=[], metavar="URL",
                         help="Range-read URL and require the sources of --expect-v2 (repeatable)")
+    parser.add_argument("--check-r2-base-url", default=None,
+                        help="Optional R2 base URL checked during preflight to detect stale CDN vs GitHub state")
     parser.add_argument("--expect-v2", type=Path, help="Built prices-v2.json for --verify-published")
     parser.add_argument("--min-cards", type=int, default=MIN_CARDS)
     parser.add_argument("--min-mtg-cards", type=int, default=MIN_MTG_CARDS)
@@ -2124,6 +2203,21 @@ def main():
             report = evaluate_health(dates, grace=_grace(args), max_lag_days=args.max_lag_days)
             emit_health(report, extra={"preflight": "all inputs unchanged"})
             values["health_ok"] = str(report["ok"]).lower()
+            r2_repair = False
+            if args.check_r2_base_url:
+                base = args.check_r2_base_url.rstrip("/")
+                try:
+                    if v2_needed and up.previous_v2 is not None:
+                        served_v2 = sources_from_prefix(fetch_prefix(f"{base}/prices/prices-v2.json"))
+                        if served_v2 != up.previous_v2.get("sources"):
+                            r2_repair = True
+                    if not r2_repair and up.previous is not None:
+                        served_v1 = sources_from_prefix(fetch_prefix(f"{base}/prices/prices.json"))
+                        if served_v1 != up.previous.get("sources"):
+                            r2_repair = True
+                except (OSError, HTTPException, ValueError):
+                    r2_repair = True
+            values["r2_repair"] = "true" if r2_repair else "false"
         write_outputs(args.preflight_output, values)
         if not changed:
             print("All inputs unchanged. Preflight exited early.")

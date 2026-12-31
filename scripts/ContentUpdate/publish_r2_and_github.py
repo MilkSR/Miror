@@ -19,6 +19,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 from pathlib import Path
 from typing import Any, Sequence
@@ -397,17 +398,38 @@ def execute_publish_plan(plan: dict[str, Any], *, aws_cli: str = "aws", gh_cli: 
         for item in uploads[:-1]:
             _publish_r2(item, args)
 
-        # Normal fast-forward only. Concurrent daily publishing must never lose a snapshot.
-        git = ["git", "-C", str(branch)]
-        subprocess.run([*git, "add", "--", *files], check=True)
-        changes = subprocess.run([*git, "diff", "--cached", "--quiet"])
-        require(changes.returncode in (0, 1), "cannot inspect pending web-prices changes")
-        if changes.returncode == 1:
+        # Normal fast-forward only with bounded retry if daily price sync concurrently advances web-prices.
+        for attempt in range(1, 5):
+            attempt_branch = branch if attempt == 1 else (Path(tmp) / f"web-prices-{attempt}")
+            if attempt > 1:
+                time.sleep(2 * (attempt - 1))
+                subprocess.run([gh_cli, "repo", "clone", repo, str(attempt_branch), "--", "--depth=1",
+                                "--branch=web-prices", "--single-branch"], check=True)
+                prior_retry = attempt_branch / "packs-manifest.json"
+                require(not prior_retry.is_symlink(), f"unexpected symlink on web-prices: {prior_retry.name}")
+                if prior_retry.exists():
+                    _guard_directory(json.loads(prior_retry.read_text(encoding="utf-8")),
+                                     json.loads(Path(files[prior_retry.name]).read_text(encoding="utf-8")))
+                for name, path in files.items():
+                    require(not (attempt_branch / name).is_symlink(), f"unexpected symlink on web-prices: {name}")
+                    shutil.copyfile(path, attempt_branch / name)
+            git = ["git", "-C", str(attempt_branch)]
+            subprocess.run([*git, "add", "--", *files], check=True)
+            changes = subprocess.run([*git, "diff", "--cached", "--quiet"])
+            require(changes.returncode in (0, 1), "cannot inspect pending web-prices changes")
+            if changes.returncode == 0:
+                break
             subprocess.run([*git, "-c", "user.name=github-actions[bot]", "-c",
                             "user.email=41898282+github-actions[bot]@users.noreply.github.com",
                             "commit", "-m", "Publish signed game pack directory"], check=True)
-            subprocess.run([*git, "-c", "credential.helper=", "-c", f"credential.helper=!{gh_cli} auth git-credential",
-                            "push", "origin", "HEAD:refs/heads/web-prices"], check=True)
+            push = subprocess.run([*git, "-c", "credential.helper=", "-c",
+                                   f"credential.helper=!{gh_cli} auth git-credential",
+                                   "push", "origin", "HEAD:refs/heads/web-prices"],
+                                  capture_output=True, text=True)
+            if push.returncode == 0:
+                break
+            if attempt == 4:
+                raise RuntimeError(f"failed to push web-prices after {attempt} attempts: {push.stderr}")
         _publish_r2(uploads[-1], args)
 
 

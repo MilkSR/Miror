@@ -40,11 +40,11 @@ jobs:
     permissions:
       contents: read
     outputs:
-      has_candidate: ${{ steps.detect.outputs.has_candidate }}
-      candidate_game: ${{ steps.detect.outputs.candidate_game }}
+      has_candidate: ${{ steps.stage.outputs.has_candidate }}
+      candidate_game: ${{ steps.stage.outputs.candidate_game }}
       candidate_sha256: ${{ steps.digest.outputs.candidate_sha256 }}
-      baseline_version: ${{ steps.detect.outputs.baseline_version }}
-      next_version: ${{ steps.detect.outputs.next_version }}
+      baseline_version: ${{ steps.stage.outputs.baseline_version }}
+      next_version: ${{ steps.stage.outputs.next_version }}
     steps:
       - name: Checkout builder repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -57,7 +57,7 @@ jobs:
       - name: Install dependencies
         run: "python -m pip install --require-hashes --only-binary=:all: -r scripts/ContentUpdate/ci_workflows/requirements-litert.lock"
 
-      - name: Restore private builder state for all target games (read-only)
+      - name: Restore private builder state for all target games (read-only; reconcile locally if live is ahead)
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_READ_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_READ_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
@@ -65,9 +65,13 @@ jobs:
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
           BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
+          LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
+          FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
         run: |
           set -euo pipefail
           mkdir -p /tmp/builder-state /tmp/staging/state /tmp/models/v3-e38
+          curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json || \
+            curl -fsSL "$FALLBACK_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json || true
           TARGET="$GAME_INPUT"
           [[ "$TARGET" =~ ^(all|pokemon|mtg)$ ]]
           GAMES="pokemon mtg"
@@ -78,6 +82,14 @@ jobs:
             mkdir -p "/tmp/builder-state/${g}" "/tmp/staging/state/${g}"
             aws s3 sync "s3://${BUILDER_STATE_BUCKET}/builder-state/${g}/" "/tmp/builder-state/${g}/" \
               --endpoint-url "${R2_ENDPOINT_URL}"
+            if [ -f /tmp/live-packs-manifest.json ]; then
+              python scripts/ContentUpdate/manage_builder_state.py reconcile \
+                --storage-dir /tmp/builder-state \
+                --game "$g" \
+                --live-manifest /tmp/live-packs-manifest.json \
+                --pending-candidate-out "/tmp/staging/reused_${g}.json" \
+                --local-only
+            fi
             python scripts/ContentUpdate/manage_builder_state.py verify --require-anchors \
               --storage-dir /tmp/builder-state \
               --game "$g"
@@ -99,11 +111,13 @@ jobs:
           if [ "$TARGET" != "all" ]; then
             GAMES="$TARGET"
           fi
-          HAS_CANDIDATE="false"
-          CANDIDATE_GAME=""
-          BASE_VER="0"
-          NEXT_VER="1"
+          ELIGIBLE_GAMES=""
           for g in $GAMES; do
+            if [ -f "/tmp/staging/reused_${g}.json" ]; then
+              echo "### Pending Candidate Recovery: \`${g}\`" >> "$GITHUB_STEP_SUMMARY"
+              ELIGIBLE_GAMES="$ELIGIBLE_GAMES $g"
+              continue
+            fi
             REG_PATH="scripts/ContentUpdate/data/pack_identity_registry.json"
             if [ -f "/tmp/staging/state/${g}/pack_identity_registry.json" ]; then
               REG_PATH="/tmp/staging/state/${g}/pack_identity_registry.json"
@@ -142,48 +156,82 @@ jobs:
               lines.append(f\"  - DEFERRED \`{s.get('set_id', s.get('remote_set_id','?'))}\`: {s.get('reason','')}\")
           print('\n'.join(lines) + '\n')
           " >> "$GITHUB_STEP_SUMMARY"
-            if [ "$READY_COUNT" -gt 0 ] && [ "$HAS_CANDIDATE" = "false" ]; then
-              HAS_CANDIDATE="true"
-              CANDIDATE_GAME="$g"
-              BASE_VER="$(python -c "import json; print(int(json.load(open('/tmp/builder-state/${g}/latest.json'))['version']))")"
-              NEXT_VER="$((BASE_VER + 1))"
+            if [ "$READY_COUNT" -gt 0 ]; then
+              ELIGIBLE_GAMES="$ELIGIBLE_GAMES $g"
             fi
           done
-          echo "has_candidate=$HAS_CANDIDATE" >> "$GITHUB_OUTPUT"
-          echo "candidate_game=$CANDIDATE_GAME" >> "$GITHUB_OUTPUT"
-          echo "baseline_version=$BASE_VER" >> "$GITHUB_OUTPUT"
-          echo "next_version=$NEXT_VER" >> "$GITHUB_OUTPUT"
+          echo "eligible_games=$(echo "$ELIGIBLE_GAMES" | xargs)" >> "$GITHUB_OUTPUT"
 
-      - name: Pull ready sets, verify live baseline, and build unsigned stage
-        if: steps.detect.outputs.has_candidate == 'true'
+      - name: Pull ready sets, verify live baseline, and build unsigned stage (with per-game fault isolation)
+        id: stage
+        if: steps.detect.outputs.eligible_games != ''
         env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_CANDIDATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_CANDIDATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          BUILDER_CANDIDATE_BUCKET: ${{ vars.BUILDER_CANDIDATE_BUCKET || vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
           LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
           FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
+          ELIGIBLE_GAMES: ${{ steps.detect.outputs.eligible_games }}
         run: |
           set -euo pipefail
-          GAME="${{ steps.detect.outputs.candidate_game }}"
-          BASE_VER="${{ steps.detect.outputs.baseline_version }}"
-          NEXT_VER="${{ steps.detect.outputs.next_version }}"
-          DATA_ROOT="/tmp/staging/${GAME}/data"
-          BUILD_OUT="/tmp/build-out"
-          CANDIDATE_OUT="/tmp/candidate-out"
-          mkdir -p "$DATA_ROOT/_cache" "$BUILD_OUT" "$CANDIDATE_OUT/state_update" "/tmp/baseline/${GAME}"
+          HAS_CANDIDATE="false"
+          CANDIDATE_GAME=""
+          BASE_VER="0"
+          NEXT_VER="1"
+          REUSED_BUNDLE="false"
+          FAILED_GAMES=""
 
-          if [ -d "/tmp/staging/state/${GAME}/_cache" ]; then
-            cp -a "/tmp/staging/state/${GAME}/_cache/." "$DATA_ROOT/_cache/"
-          fi
+          for GAME in $ELIGIBLE_GAMES; do
+            BASE_VER="$(python -c "import json; print(int(json.load(open('/tmp/builder-state/${GAME}/latest.json'))['version']))")"
+            NEXT_VER="$((BASE_VER + 1))"
 
-          # Download live packs-manifest.json and assert baseline version matches private builder state
-          curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json || \
-            curl -fsSL "$FALLBACK_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json
-          python scripts/ContentUpdate/ci_candidate.py baseline "$GAME" "$BASE_VER" \
-            /tmp/live-packs-manifest.json "/tmp/baseline/$GAME"
+            if [ -f "/tmp/staging/reused_${GAME}.json" ]; then
+              REUSED_KEY="$(python -c "import json; print(json.load(open('/tmp/staging/reused_${GAME}.json'))['candidateBundleKey'])")"
+              REUSED_SHA="$(python -c "import json; print(json.load(open('/tmp/staging/reused_${GAME}.json'))['candidateSha256'])")"
+              if aws s3 cp "s3://${BUILDER_CANDIDATE_BUCKET}/${REUSED_KEY}" /tmp/candidate-bundle.tar.gz --endpoint-url "${R2_ENDPOINT_URL}" && \
+                 [ "$(sha256sum /tmp/candidate-bundle.tar.gz | awk '{print $1}')" = "$REUSED_SHA" ]; then
+                echo "$REUSED_SHA" > /tmp/candidate-bundle.tar.gz.sha256
+                HAS_CANDIDATE="true"
+                CANDIDATE_GAME="$GAME"
+                REUSED_BUNDLE="true"
+                echo "Reusing verified pending candidate bundle ${REUSED_KEY} (${REUSED_SHA})"
+                break
+              fi
+              echo "::warning title=Pending candidate unavailable::Could not reuse ${REUSED_KEY}; falling back to fresh detection"
+            fi
 
-          READY_SET_IDS="$(python -c "import json; d=json.load(open('/tmp/staging/detect_${GAME}.json')); print(' '.join(s['set_id'] for s in d.get('ready_sets', [])))")"
+            if [ ! -f "/tmp/staging/detect_${GAME}.json" ]; then
+              FAILED_GAMES="$FAILED_GAMES $GAME"
+              continue
+            fi
 
-          if [ "$GAME" = "pokemon" ]; then
-            # Merge checked-in registry with state registry into /tmp/work-registry.json
-            python -c "
+            rm -rf /tmp/build-out /tmp/candidate-out "/tmp/baseline/${GAME}"
+            set +e
+            (
+              set -euo pipefail
+              DATA_ROOT="/tmp/staging/${GAME}/data"
+              BUILD_OUT="/tmp/build-out"
+              CANDIDATE_OUT="/tmp/candidate-out"
+              rm -rf "$DATA_ROOT"
+              mkdir -p "$DATA_ROOT/_cache" "$BUILD_OUT" "$CANDIDATE_OUT/state_update" "/tmp/baseline/${GAME}"
+
+              if [ -d "/tmp/staging/state/${GAME}/_cache" ]; then
+                cp -a "/tmp/staging/state/${GAME}/_cache/." "$DATA_ROOT/_cache/"
+              fi
+
+              # Download live packs-manifest.json and assert baseline version matches private builder state
+              curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json || \
+                curl -fsSL "$FALLBACK_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json
+              python scripts/ContentUpdate/ci_candidate.py baseline "$GAME" "$BASE_VER" \
+                /tmp/live-packs-manifest.json "/tmp/baseline/$GAME"
+
+              READY_SET_IDS="$(python -c "import json; d=json.load(open('/tmp/staging/detect_${GAME}.json')); print(' '.join(s['set_id'] for s in d.get('ready_sets', [])))")"
+
+              if [ "$GAME" = "pokemon" ]; then
+                python -c "
           import json, pathlib
           base = json.loads(pathlib.Path('scripts/ContentUpdate/data/pack_identity_registry.json').read_text(encoding='utf-8'))
           state_p = pathlib.Path('/tmp/staging/state/pokemon/pack_identity_registry.json')
@@ -194,109 +242,145 @@ jobs:
                       base.setdefault(key, {}).update(st[key])
           pathlib.Path('/tmp/work-registry.json').write_text(json.dumps(base, indent=2, sort_keys=True) + '\n', encoding='utf-8')
           "
-            LOCAL_SET_ARGS=""
-            while read -r REMOTE_ID LOCAL_ID; do
-              [ -n "$REMOTE_ID" ] || continue
-              python scripts/ContentUpdate/pull_tcgdex_set.py \
-                --set-id "$REMOTE_ID" \
-                --local-set-id "$LOCAL_ID" \
-                --set-map /tmp/work-registry.json \
-                --update-set-map \
-                --data-root "$DATA_ROOT" \
-                --aggregate-only
-              LOCAL_SET_ARGS="$LOCAL_SET_ARGS --local-set-id $LOCAL_ID"
-            done < <(python -c "import json; d=json.load(open('/tmp/staging/detect_pokemon.json')); print('\n'.join(f\"{s.get('remote_set_id', s['set_id'])} {s['set_id']}\" for s in d.get('ready_sets', [])))")
+                LOCAL_SET_ARGS=""
+                python - "$DATA_ROOT" <<'PY'
+          import json, subprocess, sys
+          data_root = sys.argv[1]
+          d = json.loads(open('/tmp/staging/detect_pokemon.json', encoding='utf-8').read())
+          for s in d.get('ready_sets', []):
+              remote_id = s.get('remote_set_id', s['set_id'])
+              local_id = s['set_id']
+              cmd = [
+                  sys.executable, 'scripts/ContentUpdate/pull_tcgdex_set.py',
+                  '--set-id', remote_id,
+                  '--local-set-id', local_id,
+                  '--set-map', '/tmp/work-registry.json',
+                  '--update-set-map',
+                  '--data-root', data_root,
+                  '--aggregate-only',
+              ]
+              if s.get('is_open_ended'):
+                  for rid in s.get('new_remote_card_ids') or ():
+                      if rid:
+                          cmd.extend(['--include-card-id', str(rid)])
+              subprocess.run(cmd, check=True)
+          PY
+                for sid in $READY_SET_IDS; do
+                  LOCAL_SET_ARGS="$LOCAL_SET_ARGS --local-set-id $sid"
+                done
 
-            SKIP_ARGS=""
-            for sid in $READY_SET_IDS; do
-              SKIP_ARGS="$SKIP_ARGS --skip-set $sid"
-            done
-            python scripts/ContentUpdate/enrich_existing_catalog.py \
-              --game pokemon \
-              --cache-dir "$DATA_ROOT/_cache" \
-              --registry /tmp/work-registry.json \
-              --probe-missing-urls \
-              $SKIP_ARGS || echo "::warning::Catalog enrichment skipped due to transient error"
+                SKIP_ARGS=""
+                for sid in $READY_SET_IDS; do
+                  SKIP_ARGS="$SKIP_ARGS --skip-set $sid"
+                done
+                python scripts/ContentUpdate/enrich_existing_catalog.py \
+                  --game pokemon \
+                  --cache-dir "$DATA_ROOT/_cache" \
+                  --registry /tmp/work-registry.json \
+                  --probe-missing-urls \
+                  $SKIP_ARGS || echo "::warning::Catalog enrichment skipped due to transient error"
 
-            FEATS_ARG=""
-            if [ -f "/tmp/builder-state/pokemon/artwork-feats-v${BASE_VER}.npz" ]; then
-              FEATS_ARG="--artwork-feature-cache /tmp/builder-state/pokemon/artwork-feats-v${BASE_VER}.npz"
+                FEATS_ARG=""
+                if [ -f "/tmp/builder-state/pokemon/artwork-feats-v${BASE_VER}.npz" ]; then
+                  FEATS_ARG="--artwork-feature-cache /tmp/builder-state/pokemon/artwork-feats-v${BASE_VER}.npz"
+                fi
+                python scripts/ContentUpdate/update_content.py \
+                  --unsigned-stage \
+                  --use-pack-tag \
+                  --pricing-mode strip \
+                  --skip-pull \
+                  --baseline-dir "/tmp/baseline/pokemon" \
+                  --data-root "$DATA_ROOT" \
+                  --output-root "$BUILD_OUT" \
+                  --content-version "$NEXT_VER" \
+                  --model /tmp/models/v3-e38/miror_embedding_v3_float16.tflite \
+                  --export-report /tmp/models/v3-e38/printlens_v2_export_report.json \
+                  --append-headless \
+                  --anchor-manifest /tmp/builder-state/pokemon/anchor_manifest.json \
+                  --pack-identity-registry /tmp/work-registry.json \
+                  --write-artwork-feature-cache "${CANDIDATE_OUT}/state_update/artwork-feats-v${NEXT_VER}.npz" \
+                  $FEATS_ARG \
+                  $LOCAL_SET_ARGS
+                cp -a /tmp/work-registry.json "${CANDIDATE_OUT}/state_update/pack_identity_registry.json"
+              elif [ "$GAME" = "mtg" ]; then
+                SET_CODE_ARGS=""
+                for sid in $READY_SET_IDS; do
+                  SET_CODE_ARGS="$SET_CODE_ARGS --set-code $sid"
+                done
+                if [ -f /tmp/scryfall_default_cards.json.gz ]; then
+                  python scripts/ContentUpdate/pull_mtg_scryfall.py \
+                    --readiness-json /tmp/staging/detect_mtg.json \
+                    --bulk-jsonl /tmp/scryfall_default_cards.json.gz \
+                    --sets-cache /tmp/scryfall_sets.json \
+                    --workers 6 \
+                    --data-root "$DATA_ROOT" \
+                    $SET_CODE_ARGS
+                else
+                  python scripts/ContentUpdate/pull_mtg_scryfall.py \
+                    --readiness-json /tmp/staging/detect_mtg.json \
+                    --live-only \
+                    --workers 6 \
+                    --data-root "$DATA_ROOT" \
+                    $SET_CODE_ARGS
+                fi
+                if [ -f /tmp/scryfall_default_cards.json.gz ]; then
+                  SKIP_ARGS=""
+                  for sid in $READY_SET_IDS; do
+                    SKIP_ARGS="$SKIP_ARGS --skip-set $sid"
+                  done
+                  python scripts/ContentUpdate/enrich_existing_catalog.py \
+                    --game mtg \
+                    --cache-dir "$DATA_ROOT/_cache" \
+                    --bulk-jsonl /tmp/scryfall_default_cards.json.gz \
+                    $SKIP_ARGS || echo "::warning::Catalog enrichment skipped due to transient error"
+                fi
+                python scripts/ContentUpdate/build_mtg_release.py \
+                  --unsigned-stage \
+                  --skip-pull \
+                  --baseline-dir "/tmp/baseline/mtg" \
+                  --data-root "$DATA_ROOT" \
+                  --output-root "$BUILD_OUT" \
+                  --content-version "$NEXT_VER" \
+                  --model /tmp/models/v3-e38/miror_embedding_v3_float16.tflite \
+                  --export-report /tmp/models/v3-e38/printlens_v2_export_report.json \
+                  --append-headless \
+                  --anchor-manifest /tmp/builder-state/mtg/anchor_manifest.json \
+                  $SET_CODE_ARGS
+                if [ -f /tmp/staging/state/mtg/pack_identity_registry.json ]; then
+                  cp -a /tmp/staging/state/mtg/pack_identity_registry.json "${CANDIDATE_OUT}/state_update/pack_identity_registry.json"
+                fi
+              fi
+
+              # Assemble isolated candidate bundle (TFLite models remain outside /tmp/candidate-out)
+              python scripts/ContentUpdate/ci_candidate.py stage "$GAME" "$BASE_VER" "$BUILD_OUT" "$CANDIDATE_OUT" \
+                --detection "/tmp/staging/detect_${GAME}.json"
+              cp -a "${DATA_ROOT}/_cache" "${CANDIDATE_OUT}/state_update/_cache"
+            )
+            BUILD_RC=$?
+            set -e
+            if [ "$BUILD_RC" -eq 0 ]; then
+              HAS_CANDIDATE="true"
+              CANDIDATE_GAME="$GAME"
+              break
             fi
-            python scripts/ContentUpdate/update_content.py \
-              --unsigned-stage \
-              --use-pack-tag \
-              --pricing-mode strip \
-              --skip-pull \
-              --baseline-dir "/tmp/baseline/pokemon" \
-              --data-root "$DATA_ROOT" \
-              --output-root "$BUILD_OUT" \
-              --content-version "$NEXT_VER" \
-              --model /tmp/models/v3-e38/miror_embedding_v3_float16.tflite \
-              --export-report /tmp/models/v3-e38/printlens_v2_export_report.json \
-              --append-headless \
-              --anchor-manifest /tmp/builder-state/pokemon/anchor_manifest.json \
-              --pack-identity-registry /tmp/work-registry.json \
-              --write-artwork-feature-cache "${CANDIDATE_OUT}/state_update/artwork-feats-v${NEXT_VER}.npz" \
-              $FEATS_ARG \
-              $LOCAL_SET_ARGS
-            cp -a /tmp/work-registry.json "${CANDIDATE_OUT}/state_update/pack_identity_registry.json"
-          elif [ "$GAME" = "mtg" ]; then
-            SET_CODE_ARGS=""
-            for sid in $READY_SET_IDS; do
-              SET_CODE_ARGS="$SET_CODE_ARGS --set-code $sid"
-            done
-            if [ -f /tmp/scryfall_default_cards.json.gz ]; then
-              python scripts/ContentUpdate/pull_mtg_scryfall.py \
-                --readiness-json /tmp/staging/detect_mtg.json \
-                --bulk-jsonl /tmp/scryfall_default_cards.json.gz \
-                --sets-cache /tmp/scryfall_sets.json \
-                --workers 6 \
-                --data-root "$DATA_ROOT" \
-                $SET_CODE_ARGS
-            else
-              python scripts/ContentUpdate/pull_mtg_scryfall.py \
-                --readiness-json /tmp/staging/detect_mtg.json \
-                --live-only \
-                --workers 6 \
-                --data-root "$DATA_ROOT" \
-                $SET_CODE_ARGS
-            fi
-            if [ -f /tmp/scryfall_default_cards.json.gz ]; then
-              SKIP_ARGS=""
-              for sid in $READY_SET_IDS; do
-                SKIP_ARGS="$SKIP_ARGS --skip-set $sid"
-              done
-              python scripts/ContentUpdate/enrich_existing_catalog.py \
-                --game mtg \
-                --cache-dir "$DATA_ROOT/_cache" \
-                --bulk-jsonl /tmp/scryfall_default_cards.json.gz \
-                $SKIP_ARGS || echo "::warning::Catalog enrichment skipped due to transient error"
-            fi
-            python scripts/ContentUpdate/build_mtg_release.py \
-              --unsigned-stage \
-              --skip-pull \
-              --baseline-dir "/tmp/baseline/mtg" \
-              --data-root "$DATA_ROOT" \
-              --output-root "$BUILD_OUT" \
-              --content-version "$NEXT_VER" \
-              --model /tmp/models/v3-e38/miror_embedding_v3_float16.tflite \
-              --export-report /tmp/models/v3-e38/printlens_v2_export_report.json \
-              --append-headless \
-              --anchor-manifest /tmp/builder-state/mtg/anchor_manifest.json \
-              $SET_CODE_ARGS
-            if [ -f /tmp/staging/state/mtg/pack_identity_registry.json ]; then
-              cp -a /tmp/staging/state/mtg/pack_identity_registry.json "${CANDIDATE_OUT}/state_update/pack_identity_registry.json"
-            fi
+            echo "::warning title=Candidate build failed for ${GAME}::rc=${BUILD_RC}; continuing to remaining eligible games"
+            FAILED_GAMES="$FAILED_GAMES $GAME"
+            rm -rf /tmp/build-out /tmp/candidate-out
+          done
+
+          echo "has_candidate=$HAS_CANDIDATE" >> "$GITHUB_OUTPUT"
+          echo "candidate_game=$CANDIDATE_GAME" >> "$GITHUB_OUTPUT"
+          echo "baseline_version=$BASE_VER" >> "$GITHUB_OUTPUT"
+          echo "next_version=$NEXT_VER" >> "$GITHUB_OUTPUT"
+          echo "reused_bundle=$REUSED_BUNDLE" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_CANDIDATE" = "false" ] && [ -n "$FAILED_GAMES" ]; then
+            echo "::error title=All eligible candidate builds failed::Failed games:${FAILED_GAMES}"
+            exit 1
           fi
-
-          # Assemble isolated candidate bundle (TFLite models remain outside /tmp/candidate-out)
-          python scripts/ContentUpdate/ci_candidate.py stage "$GAME" "$BASE_VER" "$BUILD_OUT" "$CANDIDATE_OUT" \
-            --detection "/tmp/staging/detect_${GAME}.json"
-          cp -a "${DATA_ROOT}/_cache" "${CANDIDATE_OUT}/state_update/_cache"
 
       - name: Compute immutable candidate digest and upload to private R2
         id: digest
-        if: steps.detect.outputs.has_candidate == 'true'
+        if: steps.stage.outputs.has_candidate == 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_CANDIDATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_CANDIDATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
@@ -306,9 +390,11 @@ jobs:
           BUILDER_CANDIDATE_BUCKET: ${{ vars.BUILDER_CANDIDATE_BUCKET || vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
         run: |
           set -euo pipefail
-          GAME="${{ steps.detect.outputs.candidate_game }}"
-          tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
-            -C /tmp/candidate-out -czf /tmp/candidate-bundle.tar.gz .
+          GAME="${{ steps.stage.outputs.candidate_game }}"
+          if [ "${{ steps.stage.outputs.reused_bundle }}" != "true" ]; then
+            tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+              -C /tmp/candidate-out -czf /tmp/candidate-bundle.tar.gz .
+          fi
           SHA="$(sha256sum /tmp/candidate-bundle.tar.gz | awk '{print $1}')"
           echo "$SHA" > /tmp/candidate-bundle.tar.gz.sha256
           aws s3 cp /tmp/candidate-bundle.tar.gz \
@@ -486,24 +572,36 @@ jobs:
           aws s3 sync "s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/" "/tmp/builder-state/${GAME}/" \
             --endpoint-url "${R2_ENDPOINT_URL}"
 
-      - name: Recheck live baseline before signing
+      - name: Recheck live baseline before signing (or reconcile already-published pending state)
+        id: pre_publish_check
         env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
           LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
         run: |
           set -euo pipefail
           curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/publish-work/existing-packs-manifest.json
+          python scripts/ContentUpdate/manage_builder_state.py reconcile \
+            --storage-dir /tmp/builder-state \
+            --game "$GAME" \
+            --live-manifest /tmp/publish-work/existing-packs-manifest.json \
+            --r2-bucket "$BUILDER_STATE_BUCKET" > /tmp/reconcile-result.json
+          REC_ACTION="$(python -c "import json; print(json.load(open('/tmp/reconcile-result.json')).get('action',''))")"
+          if [ "$REC_ACTION" = "reconciled" ]; then
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            echo "Private state reconciled to already-published ${GAME}-v${NEXT_VER}."
+            exit 0
+          fi
+          echo "already_published=false" >> "$GITHUB_OUTPUT"
           python scripts/ContentUpdate/ci_candidate.py baseline "$GAME" "$BASE_VER" \
             /tmp/publish-work/existing-packs-manifest.json "/tmp/baseline/$GAME"
 
-      - name: Check private state writer configuration before promotion
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
-        run: |
-          set -euo pipefail
-          : "${AWS_ACCESS_KEY_ID:?Missing private state writer}" "${AWS_SECRET_ACCESS_KEY:?Missing private state writer}"
-
       - name: Sign verified candidate
+        if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
           MIROR_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.MIROR_SIGNING_PRIVATE_KEY_PEM }}
           MIROR_SIGNING_KEY_ID: ${{ secrets.MIROR_SIGNING_KEY_ID }}
@@ -513,6 +611,9 @@ jobs:
             --pack-id "$GAME" --version "$NEXT_VER" --format-gen 1
 
       - name: Prepare publication and verify next private state locally
+        if: steps.pre_publish_check.outputs.already_published != 'true'
+        env:
+          CANDIDATE_SHA256: ${{ needs.verify-and-classify.outputs.candidate_sha256 }}
         run: |
           set -euo pipefail
           python scripts/ContentUpdate/build_release_changelog.py \
@@ -551,8 +652,32 @@ jobs:
             $REG_ARG \
             $FEATS_ARG
           python scripts/ContentUpdate/manage_builder_state.py verify --storage-dir /tmp/new-state --game "$GAME" --require-anchors
+          python scripts/ContentUpdate/manage_builder_state.py write-receipt \
+            --storage-dir /tmp/new-state \
+            --game "$GAME" \
+            --baseline-version "$BASE_VER" \
+            --version "$NEXT_VER" \
+            --candidate-sha256 "$CANDIDATE_SHA256" \
+            --candidate-bundle-key "candidates/${GITHUB_RUN_ID}/${GAME}/candidate-bundle.tar.gz" \
+            --manifest /tmp/publish-work/packs-manifest.json
+
+      - name: Stage verified next private state to pending-vN before public publish
+        if: steps.pre_publish_check.outputs.already_published != 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
+        run: |
+          set -euo pipefail
+          aws s3 sync "/tmp/new-state/$GAME/" \
+            "s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/pending-v${NEXT_VER}/" \
+            --delete --endpoint-url "$R2_ENDPOINT_URL"
 
       - name: Publish signed pack to public origins
+        if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
@@ -576,6 +701,7 @@ jobs:
             --extra-release-asset "/tmp/publish-work/${GAME}-v${NEXT_VER}.json"
 
       - name: Advance private state before changelogs or downstream jobs
+        if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
@@ -586,8 +712,10 @@ jobs:
         run: |
           set -euo pipefail
           target="s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}"
-          aws s3 cp "/tmp/new-state/$GAME/" "$target/" --recursive --exclude latest.json --endpoint-url "$R2_ENDPOINT_URL"
+          aws s3 cp "/tmp/new-state/$GAME/" "$target/" --recursive \
+            --exclude latest.json --exclude promotion_receipt.json --endpoint-url "$R2_ENDPOINT_URL"
           aws s3 cp "/tmp/new-state/$GAME/latest.json" "$target/latest.json" --endpoint-url "$R2_ENDPOINT_URL"
+          aws s3 rm "$target/pending-v${NEXT_VER}/" --recursive --endpoint-url "$R2_ENDPOINT_URL"
           aws s3 cp "/tmp/publish-work/${GAME}-v${NEXT_VER}.md" \
             "s3://${BUILDER_STATE_BUCKET}/changelogs/${GAME}-v${NEXT_VER}.md" \
             --endpoint-url "${R2_ENDPOINT_URL}"
@@ -596,6 +724,7 @@ jobs:
             --endpoint-url "${R2_ENDPOINT_URL}"
 
       - name: Record builder changelogs and catalog
+        if: steps.pre_publish_check.outputs.already_published != 'true'
         run: |
           set -euo pipefail
           mkdir -p docs/changelogs
