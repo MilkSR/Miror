@@ -610,7 +610,7 @@ class ScryfallAdapter(UpstreamAdapter):
                             "card_count": len(scannable_candidates),
                             "existing_count": existing_count or 0,
                             "new_cards_count": len(new_ids),
-                            "new_card_ids": new_ids[:50],
+                            "new_card_ids": new_ids,
                             "is_open_ended": True,
                         })
                     continue

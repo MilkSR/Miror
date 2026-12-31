@@ -64,7 +64,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: python -m pip install --require-hashes -r scripts/ContentUpdate/ci_workflows/requirements.lock || python -m pip install numpy opencv-python-headless Pillow cryptography zstandard
+        run: "python -m pip install --require-hashes --only-binary=:all: -r scripts/ContentUpdate/ci_workflows/requirements.lock"
 
       - name: Download digest-bound candidate bundle and verdict from private R2
         env:

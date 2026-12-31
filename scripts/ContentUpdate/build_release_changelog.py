@@ -185,6 +185,7 @@ def build_changelog(
     baseline_version: int | None = None,
     detection_json: Path | None = None,
     allow_removals: bool = False,
+    generated_at: str | None = None,
 ) -> tuple[dict[str, Any], str]:
     base_cards, base_meta = _read_cards_db(baseline_dir / "cards.db")
     rel_cards, rel_meta = _read_cards_db(release_dir / "cards.db")
@@ -269,7 +270,6 @@ def build_changelog(
         "packId": pack_id,
         "tag": tag,
         "previousTag": previous_tag,
-        "generatedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "signatureKeyId": sig_key_id,
         "summary": {
             "baselineCards": len(base_cards),
@@ -290,6 +290,8 @@ def build_changelog(
         "addedGalleryIds": added_gallery_ids,
         "filesSha256": files_sha256,
     }
+    if generated_at is not None:
+        payload["generatedAt"] = generated_at
     if detection_summary is not None:
         payload["detectionSummary"] = detection_summary
     if removed_ids:
@@ -381,6 +383,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--markdown-out", type=Path, required=True)
     parser.add_argument("--json-out", type=Path, required=True)
     parser.add_argument("--allow-removals", action="store_true")
+    parser.add_argument("--generated-at", default=None, help="Optional explicit ISO-8601 timestamp (omitted by default for deterministic retries)")
     return parser.parse_args(argv)
 
 
@@ -395,6 +398,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             baseline_version=args.baseline_version,
             detection_json=args.detection_json,
             allow_removals=args.allow_removals,
+            generated_at=args.generated_at,
         )
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
