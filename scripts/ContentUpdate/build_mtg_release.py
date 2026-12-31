@@ -326,7 +326,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--artwork-feature-cache", type=Path, default=None)
     parser.add_argument("--write-artwork-feature-cache", type=Path, default=None)
     parser.add_argument("--unsigned-stage", action="store_true", help="stage and verify without signing")
-    parser.add_argument("--pull-workers", type=int, default=40)
+    parser.add_argument("--pull-workers", type=int, default=6)
     parser.add_argument("--index-workers", type=int, default=12)
     parser.add_argument("--index-threads", type=int, default=4)
     parser.add_argument("--anchor-count", type=int, default=16)

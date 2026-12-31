@@ -64,16 +64,21 @@ MAX_IMAGE_PIXELS = 4096 * 4096  # ~16.7 MP cap
 MIN_IMAGE_WIDTH = 140
 MIN_IMAGE_HEIGHT = 190
 
-USER_AGENT = "MirorContentStudio/1.0 (+https://github.com/MilkSR/MirorTCGScanner)"
+USER_AGENT = "MirorContentBuilder/1.0 (+https://miror.dog; https://github.com/MilkSR/Miror)"
 API_HEADERS = {
     "User-Agent": USER_AGENT,
-    "Accept": "application/json",
+    "Accept": "application/json;q=0.9,*/*;q=0.8",
     "Accept-Encoding": "gzip",
 }
 CDN_HEADERS = {
     "User-Agent": USER_AGENT,
     "Connection": "keep-alive",
 }
+
+_SCRYFALL_RATE_LIMIT_MIN_DELAY = 0.125
+_SCRYFALL_SEARCH_PATHS = ("/cards/search", "/cards/named", "/cards/random", "/cards/collection")
+_SCRYFALL_MANIFEST_PATH = "/cards/manifest"
+_SCRYFALL_429_COOLDOWN_SEC = 31.0
 
 MTG_SUPERTYPES = ("Basic", "Legendary", "Snow", "World", "Ongoing", "Host")
 MTG_CARD_TYPES = (
@@ -285,13 +290,25 @@ def _read_capped(resp: Any, max_bytes: int = MAX_RESPONSE_BYTES, url: str = "") 
     return b"".join(chunks)
 
 
+def scryfall_min_interval(url: str) -> float:
+    """Return required minimum spacing in seconds for a Scryfall API path."""
+    path = (urlsplit(url).path or "").lower()
+    if any(path == p or path.startswith(p + "/") for p in _SCRYFALL_SEARCH_PATHS):
+        return 0.55
+    if path == _SCRYFALL_MANIFEST_PATH or path.startswith(_SCRYFALL_MANIFEST_PATH + "/"):
+        return 6.2
+    return _SCRYFALL_RATE_LIMIT_MIN_DELAY
+
+
 def scryfall_api_get_json(url: str) -> Any:
-    """Polite rate-limited GET for `api.scryfall.com` (>=110ms between requests)."""
+    """Endpoint-aware rate-limited GET for `api.scryfall.com` with 429 cooldown."""
     global _LAST_API_CALL
     validate_scryfall_https_url(url)
+    min_interval = scryfall_min_interval(url)
+    retried_429 = False
     for attempt in range(4):
         with _API_LOCK:
-            wait = (_LAST_API_CALL + 0.115) - time.monotonic()
+            wait = (_LAST_API_CALL + min_interval) - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
             _LAST_API_CALL = time.monotonic()
@@ -307,6 +324,19 @@ def scryfall_api_get_json(url: str) -> Any:
         except MtgPullError:
             raise
         except Exception as exc:
+            code = getattr(exc, "code", None)
+            if code == 429:
+                if retried_429:
+                    raise MtgPullError(f"Scryfall API 429 persisted after cooldown ({url}): {exc}") from exc
+                retried_429 = True
+                headers = getattr(exc, "headers", None)
+                ra = headers.get("Retry-After") if headers else None
+                try:
+                    retry_after = float(ra) if ra else 0.0
+                except (TypeError, ValueError):
+                    retry_after = 0.0
+                time.sleep(max(_SCRYFALL_429_COOLDOWN_SEC, retry_after))
+                continue
             if attempt == 3:
                 raise MtgPullError(f"Scryfall API request failed ({url}): {exc}") from exc
             time.sleep(0.5 * (2**attempt))
@@ -899,6 +929,16 @@ class _CdnDownloader:
                 self._drop_conn(host)
                 if status == 404:
                     raise MtgPullError(f"404 image missing on CDN: {url}")
+                if status == 429:
+                    ra = resp.headers.get("Retry-After")
+                    try:
+                        retry_after = float(ra) if ra else 0.0
+                    except (TypeError, ValueError):
+                        retry_after = 0.0
+                    if attempt >= 3:
+                        raise MtgPullError(f"429 rate limited on CDN: {url}")
+                    time.sleep(max(_SCRYFALL_429_COOLDOWN_SEC, retry_after))
+                    continue
             except MtgPullError:
                 raise
             except Exception as exc:
@@ -1207,7 +1247,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="emit per-card JSON + .pull_reports for single-set Content Studio source transactions",
     )
-    parser.add_argument("--workers", type=int, default=32)
+    parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument(
         "--live-only",

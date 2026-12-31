@@ -118,6 +118,9 @@ jobs:
                 EXTRA_ARGS="$EXTRA_ARGS --last-publish-date $LAST_PUB"
               fi
             fi
+            if [ "$g" = "mtg" ]; then
+              EXTRA_ARGS="$EXTRA_ARGS --scryfall-bulk-cache /tmp/scryfall_default_cards.json.gz --scryfall-sets-cache /tmp/scryfall_sets.json"
+            fi
             python scripts/ContentUpdate/detect_upstream_updates.py \
               --game "$g" \
               --registry "$REG_PATH" \
@@ -165,6 +168,7 @@ jobs:
           expected_ver = int('${BASE_VER}')
           if live_ver != expected_ver:
               raise SystemExit(f'Live baseline version mismatch for ${GAME}: live={live_ver} != state={expected_ver}')
+          sys.path.insert(0, '.github/scripts')
           sys.path.insert(0, 'scripts/ContentUpdate/miror_web_mirror/.github/scripts')
           import sync_web_catalog as swc
           entry = manifest['packs']['${GAME}']
@@ -227,10 +231,20 @@ jobs:
             for sid in $READY_SET_IDS; do
               SET_CODE_ARGS="$SET_CODE_ARGS --set-code $sid"
             done
-            python scripts/ContentUpdate/pull_mtg_scryfall.py \
-              --live-only \
-              --data-root "$DATA_ROOT" \
-              $SET_CODE_ARGS
+            if [ -f /tmp/scryfall_default_cards.json.gz ]; then
+              python scripts/ContentUpdate/pull_mtg_scryfall.py \
+                --bulk-jsonl /tmp/scryfall_default_cards.json.gz \
+                --sets-cache /tmp/scryfall_sets.json \
+                --workers 6 \
+                --data-root "$DATA_ROOT" \
+                $SET_CODE_ARGS
+            else
+              python scripts/ContentUpdate/pull_mtg_scryfall.py \
+                --live-only \
+                --workers 6 \
+                --data-root "$DATA_ROOT" \
+                $SET_CODE_ARGS
+            fi
             python scripts/ContentUpdate/build_mtg_release.py \
               --unsigned-stage \
               --skip-pull \
@@ -359,6 +373,7 @@ jobs:
           python -c "
           import json, pathlib, sys
           manifest = json.loads(pathlib.Path('/tmp/live-packs-manifest.json').read_text(encoding='utf-8'))
+          sys.path.insert(0, '.github/scripts')
           sys.path.insert(0, 'scripts/ContentUpdate/miror_web_mirror/.github/scripts')
           import sync_web_catalog as swc
           entry = manifest['packs']['${GAME}']
@@ -574,5 +589,6 @@ jobs:
           EOF
           )"
           gh issue create \
+            -R "${GITHUB_REPOSITORY}" \
             --title "[Content Pack ${CLASS}] ${GAME}-v${NEXT_VER} requires review" \
             --body "$BODY"

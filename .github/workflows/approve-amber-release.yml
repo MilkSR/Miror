@@ -130,6 +130,7 @@ jobs:
           python -c "
           import json, pathlib, sys
           manifest = json.loads(pathlib.Path('/tmp/live-packs-manifest.json').read_text(encoding='utf-8'))
+          sys.path.insert(0, '.github/scripts')
           sys.path.insert(0, 'scripts/ContentUpdate/miror_web_mirror/.github/scripts')
           import sync_web_catalog as swc
           entry = manifest['packs']['${GAME}']

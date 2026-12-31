@@ -31,11 +31,14 @@ from __future__ import annotations
 
 import abc
 import argparse
+import collections
 import datetime as dt
 import gzip
 import json
+import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -50,11 +53,19 @@ REPO_ROOT = SCRIPT_DIR.parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import pull_mtg_scryfall as mtg_puller  # noqa: E402
 import pull_tcgdex_set as tcgdex_puller  # noqa: E402
 
 DEFAULT_REGISTRY_PATH = SCRIPT_DIR / "data" / "pack_identity_registry.json"
 DEFAULT_COALESCE_DAYS = 14
-USER_AGENT = "MirorContentBuilder/1.0 (+https://github.com/MilkSR/Miror)"
+USER_AGENT = "MirorContentBuilder/1.0 (+https://miror.dog; https://github.com/MilkSR/Miror)"
+SCRYFALL_ACCEPT_HEADER = "application/json;q=0.9,*/*;q=0.8"
+SCRYFALL_SEARCH_PATHS = ("/cards/search", "/cards/named", "/cards/random", "/cards/collection")
+SCRYFALL_MANIFEST_PATH = "/cards/manifest"
+SCRYFALL_MIN_DELAY_SEC = 0.125
+SCRYFALL_SEARCH_DELAY_SEC = 0.55
+SCRYFALL_MANIFEST_DELAY_SEC = 6.2
+SCRYFALL_429_COOLDOWN_SEC = 31.0
 
 POCKET_SETS = frozenset({
     "a1", "a1a", "a2", "a2a", "a2b", "a3", "a3a", "a3b",
@@ -68,6 +79,7 @@ DEFAULT_CATALOG_ONLY_SETS = frozenset({"astx", "amh2"})
 _IRREGULAR_SET_ID_RE = re.compile(r"-")
 _ALLOWED_DETECTOR_HOSTS = frozenset({
     "api.scryfall.com",
+    "data.scryfall.io",
     "api.tcgdex.net",
     "assets.tcgdex.net",
     "images.scrydex.com",
@@ -115,15 +127,80 @@ def _validate_url(url: str) -> str:
     return url
 
 
+def scryfall_min_interval(url: str) -> float:
+    """Return required minimum spacing in seconds for a Scryfall API path."""
+    parsed = urllib.parse.urlsplit(str(url or ""))
+    if (parsed.hostname or "").lower() != "api.scryfall.com":
+        return 0.0
+    path = (parsed.path or "").lower()
+    if any(path == p or path.startswith(p + "/") for p in SCRYFALL_SEARCH_PATHS):
+        return SCRYFALL_SEARCH_DELAY_SEC
+    if path == SCRYFALL_MANIFEST_PATH or path.startswith(SCRYFALL_MANIFEST_PATH + "/"):
+        return SCRYFALL_MANIFEST_DELAY_SEC
+    return SCRYFALL_MIN_DELAY_SEC
+
+
+def _atomic_write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(value, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def stream_download_to_file(url: str, dest: Path, *, timeout: float = 120.0) -> Path:
+    """Stream-download an allowlisted HTTPS resource atomically (used for Scryfall bulk data)."""
+    _validate_url(url)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "*/*",
+        },
+    )
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
+    tmp = Path(tmp_name)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            final_url = resp.geturl() or url
+            _validate_url(final_url)
+            with os.fdopen(fd, "wb") as handle:
+                while True:
+                    chunk = resp.read(256 * 1024)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                handle.flush()
+                os.fsync(handle.fileno())
+        os.replace(tmp, dest)
+        return dest
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def default_http_get_json(url: str, *, timeout: float = 30.0, retries: int = 4) -> Any:
     global _LAST_SCRYFALL_CALL
     _validate_url(url)
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    min_interval = scryfall_min_interval(url)
+    accept = SCRYFALL_ACCEPT_HEADER if host == "api.scryfall.com" else "application/json"
+    is_scryfall = host in {"api.scryfall.com", "data.scryfall.io"}
+    retried_429 = False
     last_exc: Exception | None = None
     for attempt in range(max(1, retries)):
-        if host == "api.scryfall.com":
+        if min_interval > 0:
             with _SCRYFALL_RATE_LOCK:
-                wait = (_LAST_SCRYFALL_CALL + 0.115) - time.monotonic()
+                wait = (_LAST_SCRYFALL_CALL + min_interval) - time.monotonic()
                 if wait > 0:
                     time.sleep(wait)
                 _LAST_SCRYFALL_CALL = time.monotonic()
@@ -131,7 +208,7 @@ def default_http_get_json(url: str, *, timeout: float = 30.0, retries: int = 4) 
             url,
             headers={
                 "User-Agent": USER_AGENT,
-                "Accept": "application/json",
+                "Accept": accept,
                 "Accept-Encoding": "gzip",
             },
         )
@@ -149,15 +226,23 @@ def default_http_get_json(url: str, *, timeout: float = 30.0, retries: int = 4) 
             if exc.code == 404:
                 raise DetectorHttpError(404, url) from exc
             last_exc = DetectorHttpError(exc.code, url)
-            if exc.code == 429 or 500 <= exc.code < 600:
+            if exc.code == 429:
+                if is_scryfall:
+                    if retried_429:
+                        raise last_exc from exc
+                    retried_429 = True
                 if attempt + 1 < retries:
                     retry_after = exc.headers.get("Retry-After") if exc.headers else None
                     try:
-                        delay = max(1.0, float(retry_after)) if retry_after else 0.75 * (2**attempt)
+                        ra_val = float(retry_after) if retry_after else 0.0
                     except (TypeError, ValueError):
-                        delay = 0.75 * (2**attempt)
-                    time.sleep(min(delay, 10.0))
+                        ra_val = 0.0
+                    delay = max(SCRYFALL_429_COOLDOWN_SEC, ra_val) if is_scryfall else max(1.0, ra_val or 0.75 * (2**attempt))
+                    time.sleep(delay)
                     continue
+            elif 500 <= exc.code < 600 and attempt + 1 < retries:
+                time.sleep(min(0.75 * (2**attempt), 10.0))
+                continue
             raise last_exc from exc
     if last_exc is not None:
         raise last_exc
@@ -182,6 +267,9 @@ class DetectionContext:
     non_en_only_sets: frozenset[str] = field(default_factory=frozenset)
     known_catalog_only_sets: frozenset[str] = field(default_factory=lambda: DEFAULT_CATALOG_ONLY_SETS)
     image_probe: Callable[[str], bool] | None = None
+    scryfall_bulk_cache: Path | None = None
+    scryfall_sets_cache: Path | None = None
+    use_scryfall_bulk: bool = True
 
     @property
     def days_since_last_publish(self) -> int:
@@ -225,6 +313,78 @@ class UpstreamAdapter(abc.ABC):
 class ScryfallAdapter(UpstreamAdapter):
     game_id = "mtg"
     SETS_URL = "https://api.scryfall.com/sets"
+    BULK_DEFAULT_CARDS_URL = "https://api.scryfall.com/bulk-data/default-cards"
+
+    @staticmethod
+    def _group_bulk_cards(bulk_path: Path) -> dict[str, list[dict[str, Any]]]:
+        grouped: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+        for card in mtg_puller.iter_bulk_cards(bulk_path):
+            if card.get("digital") or "paper" not in (card.get("games") or []):
+                continue
+            if card.get("lang") != "en":
+                continue
+            sc = str(card.get("set") or "").strip().lower()
+            if not sc:
+                continue
+            # Keep only lightweight fields needed for readiness evaluation
+            grouped[sc].append({
+                "collector_number": card.get("collector_number"),
+                "name": card.get("name"),
+                "released_at": card.get("released_at"),
+                "image_status": card.get("image_status"),
+                "image_uris": card.get("image_uris"),
+                "card_faces": card.get("card_faces"),
+            })
+        return grouped
+
+    def _load_bulk_cards_by_set(
+        self,
+        ctx: DetectionContext,
+        fetch_json: Callable[[str], Any],
+    ) -> dict[str, list[dict[str, Any]]] | None:
+        if not ctx.use_scryfall_bulk:
+            return None
+        cache_path = ctx.scryfall_bulk_cache
+        if cache_path is not None and cache_path.is_file() and cache_path.stat().st_size > 0:
+            return self._group_bulk_cards(cache_path)
+        try:
+            bulk_meta = fetch_json(self.BULK_DEFAULT_CARDS_URL)
+        except (DetectorError, KeyError):
+            # Offline/mock fixtures without bulk-data/default-cards fall back to _playable_cards_for_set.
+            return None
+        if not isinstance(bulk_meta, Mapping):
+            return None
+        # Allow inline mock list in unit tests (`{"data": [...]}`) without hitting network.
+        inline_data = bulk_meta.get("data")
+        if isinstance(inline_data, list):
+            grouped: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+            for card in inline_data:
+                if not isinstance(card, Mapping):
+                    continue
+                if card.get("digital") or "paper" not in (card.get("games") or []):
+                    continue
+                if card.get("lang") != "en":
+                    continue
+                sc = str(card.get("set") or "").strip().lower()
+                if sc:
+                    grouped[sc].append({
+                        "collector_number": card.get("collector_number"),
+                        "name": card.get("name"),
+                        "released_at": card.get("released_at"),
+                        "image_status": card.get("image_status"),
+                        "image_uris": card.get("image_uris"),
+                        "card_faces": card.get("card_faces"),
+                    })
+            return grouped
+        download_uri = str(bulk_meta.get("jsonl_download_uri") or bulk_meta.get("download_uri") or "").strip()
+        if not download_uri:
+            raise DetectorError(
+                f"Scryfall bulk-data/default-cards response missing jsonl_download_uri/download_uri: {sorted(bulk_meta.keys())}"
+            )
+        if cache_path is None:
+            cache_path = Path(tempfile.gettempdir()) / "scryfall_default_cards.json.gz"
+        stream_download_to_file(download_uri, cache_path)
+        return self._group_bulk_cards(cache_path)
 
     def _playable_cards_for_set(
         self,
@@ -279,9 +439,13 @@ class ScryfallAdapter(UpstreamAdapter):
     ) -> DetectionResult:
         result = DetectionResult(game=self.game_id)
         payload = fetch_json(self.SETS_URL)
+        if ctx.scryfall_sets_cache is not None and isinstance(payload, Mapping):
+            _atomic_write_json(ctx.scryfall_sets_cache, payload)
         rows = payload.get("data") if isinstance(payload, Mapping) else payload
         if not isinstance(rows, list):
             raise DetectorError("Scryfall /sets response did not contain a list")
+
+        bulk_cards_by_set = self._load_bulk_cards_by_set(ctx, fetch_json)
 
         ready_full_sets: list[dict[str, Any]] = []
         open_ended_candidates: list[dict[str, Any]] = []
@@ -305,18 +469,32 @@ class ScryfallAdapter(UpstreamAdapter):
             existing_count = ctx.existing_sets.get(code)
             is_open_ended = printed_size is None and set_type in MTG_OPEN_ENDED_SET_TYPES
 
-            # Already complete in local catalog and no growth
-            if existing_count is not None and not is_open_ended and existing_count >= card_count:
-                continue
-            if existing_count is not None and is_open_ended and existing_count >= card_count:
-                continue
+            # When bulk data is available, evaluate against actual EN paper card count (never meta["card_count"]).
+            if bulk_cards_by_set is not None:
+                cards = bulk_cards_by_set.get(code, [])
+                if not cards:
+                    if released_at is not None and released_at <= ctx.today:
+                        continue  # Foreign-only or zero paper EN cards in released set
+                    result.deferred_sets.append({
+                        "set_id": code,
+                        "reason": "no_paper_en_cards_yet",
+                        "released_at": meta.get("released_at"),
+                        "printed_size": printed_size,
+                    })
+                    continue
+                if existing_count is not None and existing_count >= len(cards):
+                    continue
+            else:
+                if existing_count is not None and existing_count >= card_count:
+                    continue
+                cards = []
 
             # Exclude known catalog-only sets from blocking readiness checks
             if code in ctx.known_catalog_only_sets:
                 result.deferred_sets.append({
                     "set_id": code,
                     "reason": "known_catalog_only_set",
-                    "card_count": card_count,
+                    "card_count": len(cards) if bulk_cards_by_set is not None else card_count,
                 })
                 continue
 
@@ -326,7 +504,7 @@ class ScryfallAdapter(UpstreamAdapter):
                     "name": str(meta.get("name") or code.upper()),
                     "set_type": set_type,
                     "released_at": meta.get("released_at"),
-                    "card_count": card_count,
+                    "card_count": len(cards) if bulk_cards_by_set is not None else card_count,
                     "existing_count": existing_count or 0,
                     "is_open_ended": True,
                 })
@@ -334,7 +512,8 @@ class ScryfallAdapter(UpstreamAdapter):
 
             # New or growing expansion/supplemental set: enforce Full-Set Readiness Policy.
             date_ready = released_at is not None and released_at <= ctx.today
-            cards = self._playable_cards_for_set(code, fetch_json)
+            if bulk_cards_by_set is None:
+                cards = self._playable_cards_for_set(code, fetch_json)
             if not cards:
                 result.deferred_sets.append({
                     "set_id": code,
@@ -354,15 +533,15 @@ class ScryfallAdapter(UpstreamAdapter):
                 for c in scannable_candidates
                 if not self._has_image(c)
             ]
-            size_ready = (
-                (len(scannable_candidates) >= printed_size)
-                if printed_size is not None
-                else (len(scannable_candidates) >= card_count)
-            )
+            target_size = printed_size if printed_size is not None else (len(cards) if bulk_cards_by_set is not None else card_count)
+            size_ready = len(scannable_candidates) >= target_size
+            # When using bulk data and set is already released, foreign-only/unprinted collector slots may leave
+            # len(en_paper) < printed_size; treat full image coverage on released EN paper cards as ready.
+            released_bulk_ready = bulk_cards_by_set is not None and date_ready and len(scannable_candidates) > 0
             images_complete = len(missing_imgs) == 0
 
             # Require FULL set completeness (never mark a 1/100 partial spoiler set ready even if released_at <= today).
-            if size_ready and images_complete:
+            if (size_ready or released_bulk_ready) and images_complete:
                 entry = {
                     "set_id": code,
                     "name": str(meta.get("name") or code.upper()),
@@ -689,6 +868,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--today", default=None, help="Override current ISO date YYYY-MM-DD (for deterministic runs)")
     parser.add_argument("--coalesce-days", type=int, default=DEFAULT_COALESCE_DAYS)
     parser.add_argument("--offline-fixtures", type=Path, default=None, help="JSON map of URL -> response for offline testing")
+    parser.add_argument("--scryfall-bulk-cache", type=Path, default=None, help="Local cache path for Scryfall default-cards bulk JSON/JSON.gz")
+    parser.add_argument("--scryfall-sets-cache", type=Path, default=None, help="Local cache path to write Scryfall /sets metadata JSON")
     parser.add_argument("--output", type=Path, default=None, help="Write JSON detection report to path")
     return parser.parse_args(argv)
 
@@ -712,6 +893,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             coalesce_days=max(1, args.coalesce_days),
             registry=registry,
             pending_backlog=backlog,
+            scryfall_bulk_cache=args.scryfall_bulk_cache,
+            scryfall_sets_cache=args.scryfall_sets_cache,
         )
         fetcher = (
             load_offline_fixture_fetcher(args.offline_fixtures)
