@@ -155,7 +155,10 @@ def _read_gallery_ids(ids_path: Path) -> tuple[list[str], str | None]:
     body, sig = content_signature.split_signature(raw)
     key_id: str | None = None
     if sig is not None:
-        key_id = getattr(sig, "key_id", None) or (sig.get("key_id") if isinstance(sig, Mapping) else None)
+        if sig.startswith(f"#{content_signature.SIGNATURE_TAG_V1} "):
+            key_id, _ = content_signature._parse_signature_line_legacy_v1(sig)
+        else:
+            key_id = content_signature.parse_signature_line_v2(sig).key_id
     ids = [line.strip() for line in body.decode("utf-8").splitlines() if line.strip() and not line.strip().startswith("#")]
     return ids, key_id
 

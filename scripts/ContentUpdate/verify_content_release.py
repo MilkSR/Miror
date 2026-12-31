@@ -1472,6 +1472,15 @@ def validate_pack_metadata_json(
                 raise VerificationError(
                     f"content_meta.{key} sections must be JSON objects: {bad_sections[:5]}"
                 )
+            for section in ("remoteToLocalSet", "localToScrydexSet", "cardOverrides", "numberMaps"):
+                entries = parsed.get(section, {})
+                maps = entries.values() if section == "numberMaps" else [entries]
+                if any(not k for k in entries) or any(
+                    not isinstance(items, dict) or any(
+                        not k or not isinstance(v, str) or not v for k, v in items.items()
+                    ) for items in maps
+                ):
+                    raise VerificationError(f"content_meta.{key}.{section} must contain non-empty string mappings")
         if require_pack_metadata and pack_id == content_signature.DEFAULT_PACK_ID and not parsed:
             raise VerificationError(
                 f"content_meta.{key} must be non-empty for pack {pack_id!r}"

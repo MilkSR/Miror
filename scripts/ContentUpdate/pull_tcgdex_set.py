@@ -1958,11 +1958,13 @@ def validate_aggregate_card_file_parity(
         )
 
 
-def update_set_map(path: Path, set_map: dict[str, str], local_id: str, remote_id: str) -> None:
+def update_set_map(
+    path: Path, set_map: dict[str, str], local_id: str, remote_id: str, deck_code: str = "",
+) -> None:
     existing = set_map.get(local_id)
     if existing and existing != remote_id:
         raise PullError(f"Refusing to overwrite set-map entry {local_id!r}: {existing!r} -> {remote_id!r}")
-    if existing == remote_id:
+    if existing == remote_id and not deck_code:
         print(f"Set map already contains {local_id!r} -> {remote_id!r}")
         return
     set_map[local_id] = remote_id
@@ -1972,6 +1974,10 @@ def update_set_map(path: Path, set_map: dict[str, str], local_id: str, remote_id
         if isinstance(raw, dict) and isinstance(raw.get("set_id_map"), dict):
             updated = copy.deepcopy(raw)
             updated["set_id_map"] = dict(sorted(set_map.items()))
+            if deck_code:
+                updated.setdefault("deck_set_abbrev_map", {}).setdefault(local_id, deck_code)
+            if updated == raw:
+                return
             atomic_write_json(path, updated)
             print(f"Recorded app-gated set mapping {local_id!r} -> {remote_id!r} in structured registry {path}")
             return
@@ -2464,7 +2470,10 @@ def run(args: argparse.Namespace) -> int:
             )
 
     if args.update_set_map:
-        update_set_map(set_map_path, set_map, local_set_id, remote_set_id)
+        update_set_map(
+            set_map_path, set_map, local_set_id, remote_set_id,
+            parse_deck_set_abbreviation(set_data, local_set_id, deck_set_abbrev_map),
+        )
     elif set_map.get(local_set_id) != remote_set_id:
         print(
             f"NOTE: mapping {local_set_id!r} -> {remote_set_id!r} is not recorded in {set_map_path}. "

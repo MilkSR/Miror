@@ -300,6 +300,8 @@ def build_anchor_manifest(
                 shutil.copy2(src, dest)
                 image_file = f"anchors/{safe_name}"
                 image_sha256 = sha256_file(dest)
+        if not image_file or not image_sha256:
+            raise BuilderStateError(f"Missing anchor image for row {idx}: {gallery_id}")
         rows.append({
             "row_index": idx,
             "gallery_id": gallery_id,
@@ -399,7 +401,7 @@ def upload_to_r2_dry_run_or_cli(
         env["AWS_ACCESS_KEY_ID"] = env["R2_ACCESS_KEY_ID"]
     if not env.get("AWS_SECRET_ACCESS_KEY") and env.get("R2_SECRET_ACCESS_KEY"):
         env["AWS_SECRET_ACCESS_KEY"] = env["R2_SECRET_ACCESS_KEY"]
-    for path in sorted(local_dir.rglob("*")):
+    for path in sorted(local_dir.rglob("*"), key=lambda p: (p.name == "latest.json", p)):
         if not path.is_file():
             continue
         rel = path.relative_to(local_dir).as_posix()
@@ -474,7 +476,7 @@ def bootstrap_local_state(
     )
 
 
-def verify_local_state(storage_dir: Path, game: str) -> dict[str, Any]:
+def verify_local_state(storage_dir: Path, game: str, *, require_anchors: bool = False) -> dict[str, Any]:
     game_dir = storage_dir.resolve() / game
     latest_path = game_dir / "latest.json"
     if not latest_path.is_file():
@@ -493,30 +495,38 @@ def verify_local_state(storage_dir: Path, game: str) -> dict[str, Any]:
         if not fp.is_file() or sha256_file(fp) != feats_info.get("sha256"):
             raise BuilderStateError(f"Artwork features checksum mismatch: {fp}")
     anchor_info = latest.get("anchorManifest")
-    if isinstance(anchor_info, Mapping):
-        am_path = game_dir / str(anchor_info.get("file") or "anchor_manifest.json")
+    if require_anchors or "anchorManifest" in latest:
+        if not isinstance(anchor_info, Mapping) or anchor_info.get("file") != "anchor_manifest.json":
+            raise BuilderStateError("Missing or invalid anchor manifest reference")
+        am_path = game_dir / "anchor_manifest.json"
         if not am_path.is_file():
             raise BuilderStateError(f"Missing anchor_manifest.json: {am_path}")
         am_doc = json.loads(am_path.read_text(encoding="utf-8"))
         anchors = am_doc.get("anchors") if isinstance(am_doc, Mapping) else None
         if not isinstance(anchors, list) or len(anchors) <= 0:
             raise BuilderStateError(f"anchor_manifest.json has zero anchors: {am_path}")
-        if int(am_doc.get("anchorCount") or 0) <= 0:
-            raise BuilderStateError(f"anchor_manifest.json anchorCount <= 0: {am_path}")
+        if am_doc.get("anchorCount") != len(anchors) or anchor_info.get("anchorCount") != len(anchors):
+            raise BuilderStateError(f"Inconsistent anchor count: {am_path}")
+        total = am_doc.get("galleryTotalRows")
+        seen = set()
         for entry in anchors:
             if not isinstance(entry, Mapping):
                 raise BuilderStateError(f"Invalid anchor entry in {am_path}")
+            row = entry.get("row_index")
+            gallery_id = entry.get("gallery_id")
+            if (type(row) is not int or type(total) is not int or not 0 <= row < total or row in seen
+                    or not isinstance(gallery_id, str) or not gallery_id.strip()):
+                raise BuilderStateError(f"Invalid anchor row in {am_path}")
+            seen.add(row)
             img_file = entry.get("image_file")
-            if isinstance(img_file, str) and img_file.strip():
-                img_path = (game_dir / img_file).resolve()
-                if game_dir not in img_path.parents or not img_path.is_file():
-                    raise BuilderStateError(f"Missing anchor image under {game_dir}: {img_file!r}")
-                expected_img_sha = str(entry.get("image_sha256") or "").lower()
-                actual_img_sha = sha256_file(img_path).lower()
-                if not expected_img_sha or actual_img_sha != expected_img_sha:
-                    raise BuilderStateError(
-                        f"Anchor image SHA-256 mismatch for {img_file!r}: expected {expected_img_sha}, got {actual_img_sha}"
-                    )
+            if not isinstance(img_file, str) or not img_file.strip():
+                raise BuilderStateError(f"Missing anchor image for row {row}")
+            img_path = (game_dir / img_file).resolve()
+            if game_dir not in img_path.parents or not img_path.is_file():
+                raise BuilderStateError(f"Missing anchor image under {game_dir}: {img_file!r}")
+            expected = entry.get("image_sha256")
+            if not isinstance(expected, str) or sha256_file(img_path) != expected.lower():
+                raise BuilderStateError(f"Anchor image SHA-256 mismatch for {img_file!r}")
     return {"ok": True, "game": game, "version": latest.get("version"), "archiveSha256": actual_sha}
 
 
@@ -547,6 +557,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p_ver = sub.add_parser("verify", help="Verify checksums in a local state bundle")
     p_ver.add_argument("--storage-dir", type=Path, required=True)
     p_ver.add_argument("--game", required=True)
+    p_ver.add_argument("--require-anchors", action="store_true", help="Require self-contained headless state")
 
     p_ext = sub.add_parser("extract", help="Extract the latest catalog-state archive to a directory")
     p_ext.add_argument("--storage-dir", type=Path, required=True)
@@ -585,7 +596,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
         if args.command == "verify":
-            print(json.dumps(verify_local_state(args.storage_dir, args.game), ensure_ascii=False, indent=2))
+            print(json.dumps(verify_local_state(args.storage_dir, args.game, require_anchors=args.require_anchors), ensure_ascii=False, indent=2))
             return 0
         if args.command == "extract":
             game_dir = args.storage_dir.resolve() / args.game

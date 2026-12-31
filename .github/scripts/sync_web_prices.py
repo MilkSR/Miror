@@ -1691,9 +1691,23 @@ def verify_per_game_feeds(per_game_dir, min_cards=None):
         for k in ("cards", "usdCards", "eurCards"):
             if entry.get(k) != feed["coverage"][k]:
                 raise ValueError(f"Manifest {game}.{k} mismatch")
+        if entry.get("updated") != feed["updated"] or entry.get("packDbSha256") != feed["packDbSha256"]:
+            raise ValueError(f"Manifest {game} dates or database mismatch")
         if entry.get("packTag") != feed["packTag"] or entry.get("packVersion") != feed["packVersion"]:
             raise ValueError(f"Manifest {game} pack metadata mismatch")
     return True
+
+
+def previous_sibling_games(per_game_dir, refreshed):
+    """Never publish a smaller directory just because prior state was only partly restored."""
+    root = Path(per_game_dir)
+    path = root / "manifest.json"
+    prior = json.loads(path.read_bytes())["games"] if path.is_file() else {}
+    siblings = {game: entry for game, entry in prior.items() if game not in refreshed}
+    restored = {p.parent.name for p in root.glob("*/prices-v1.json")} - set(refreshed)
+    if restored != set(siblings) or not all(isinstance(entry, dict) for entry in siblings.values()):
+        raise ValueError("Incomplete prior per-game price feeds or manifest")
+    return siblings
 
 
 def emit_per_game_feeds(per_game_dir, up, sources, games, deltas, windows, fx, now=None,
@@ -1704,6 +1718,8 @@ def emit_per_game_feeds(per_game_dir, up, sources, games, deltas, windows, fx, n
     (and leaves its existing ``prices/<game>/prices-v1.json`` untouched if present on disk).
     """
     root = Path(per_game_dir)
+    if preserve_games is None:
+        preserve_games = previous_sibling_games(root, games)
     stamp = (now or datetime.now(timezone.utc)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     fx_block = fx if valid_fx(fx) else FX_SEED
     fx_doc = {"schemaVersion": FX_SCHEMA, "updated": fx_block["updated"], "fx": fx_block}
@@ -1950,16 +1966,7 @@ def sync(args, repo=None):
                             seeds=[s for s in (up.previous_v2, up.previous) if s])
             poke_deltas, poke_windows = profile.run("d7.pokemon", compute_d7, poke_games, poke_history_dir)
             fx = profile.run("ecb", fetch_fx, up.previous_v2)
-            preserve_games = {}
-            prior_manifest_path = Path(per_game_dir) / "manifest.json"
-            if prior_manifest_path.is_file():
-                try:
-                    prior_manifest = json.loads(prior_manifest_path.read_bytes())
-                    for g, entry in (prior_manifest.get("games") or {}).items():
-                        if g != "pokemon" and isinstance(entry, dict) and (Path(per_game_dir) / g / "prices-v1.json").is_file():
-                            preserve_games[g] = entry
-                except (OSError, ValueError):
-                    pass
+            preserve_games = previous_sibling_games(per_game_dir, poke_games)
             profile.run(
                 "per_game.emit", emit_per_game_feeds, per_game_dir, up, up.v2_sources(),
                 poke_games, poke_deltas, poke_windows, fx, preserve_games=preserve_games,

@@ -24,17 +24,22 @@
     const prior = previous?.fx
     const fx = validRates(data.fx) && (!validRates(prior) || data.fx.updated >= prior.updated) ? data.fx : prior
     if (data.schemaVersion === 1) return {...data, fx}
-    const game = data.games?.pokemon
-    if (data.schemaVersion !== 2 || !game?.updated || !data.cards) return null
+    const single = data.schemaVersion === 3 && data.game === 'pokemon'
+    const game = single ? {updated: data.updated, cards: data.coverage?.cards}
+      : data.schemaVersion === 2 && data.games?.pokemon
+    const contentVersion = single ? data.packVersion : data.contentVersion
+    if (!game?.updated || !data.cards || Array.isArray(data.cards)) return null
+    if (single && (!Number.isSafeInteger(contentVersion) || contentVersion < 1 || !(game.cards > 0))) return null
     const cards = Object.create(null)
     for (const [id, row] of Object.entries(data.cards)) {
+      if (single && id.includes(':')) return null
       if (id.includes(':')) continue
       if (!row || typeof row !== 'object' || Array.isArray(row)) return null
       const {d7, ...prices} = row
       cards[id] = prices
     }
     if (Object.keys(cards).length !== game.cards) return null
-    return {schemaVersion: 1, contentVersion: data.contentVersion, sources: data.sources,
+    return {schemaVersion: 1, contentVersion, sources: data.sources,
       updated: game.updated, cards, fx}
   }
 

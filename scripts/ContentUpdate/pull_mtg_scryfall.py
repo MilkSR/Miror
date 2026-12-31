@@ -949,12 +949,56 @@ class _CdnDownloader:
         raise MtgPullError(f"invalid image payload from {url}")
 
 
+def has_ready_image(card: Mapping[str, Any]) -> bool:
+    image_status = str(card.get("image_status") or "").strip().lower()
+    if image_status in {"missing", "placeholder"}:
+        return False
+    uris = card.get("image_uris")
+    if isinstance(uris, Mapping):
+        url = uris.get("normal") or uris.get("large") or uris.get("small")
+        if isinstance(url, str) and url.strip() and "placeholder" not in url.lower():
+            return True
+    faces = card.get("card_faces")
+    if isinstance(faces, list) and faces:
+        f0 = faces[0]
+        if isinstance(f0, Mapping):
+            f_uris = f0.get("image_uris")
+            if isinstance(f_uris, Mapping):
+                furl = f_uris.get("normal") or f_uris.get("large") or f_uris.get("small")
+                if isinstance(furl, str) and furl.strip() and "placeholder" not in furl.lower():
+                    return True
+    return False
+
+
+def filter_ready_promos(cards, rule):
+    """Pin a promo pull to the detector's complete batch and recheck changing live data."""
+    from datetime import date
+
+    cutoff = date.fromisoformat(rule["filter_released_le"])
+    wanted = set(rule["new_card_ids"])
+    if not wanted or len(wanted) != rule["new_cards_count"] or not rule["require_images"]:
+        raise MtgPullError("Incomplete promo readiness selection")
+    ready = []
+    for card in cards:
+        cid = canonical_mtg_card_id(card["set"], card["collector_number"])
+        if cid not in wanted or not has_ready_image(card):
+            continue
+        released = card.get("released_at")
+        if released and date.fromisoformat(released) > cutoff:
+            continue
+        ready.append(card)
+    if len(ready) != len(wanted) or {canonical_mtg_card_id(c["set"], c["collector_number"]) for c in ready} != wanted:
+        raise MtgPullError("Promo selection changed since detection")
+    return ready
+
+
 def ingest_mtg_catalog(
     *,
     data_root: Path,
     bulk_jsonl: Path | None = DEFAULT_BULK_JSONL,
     sets_cache_path: Path = DEFAULT_SETS_CACHE,
     selected_sets: Sequence[str] = (),
+    readiness: Mapping[str, Any] | None = None,
     oracle_tags_json: Path | None = None,
     download_images: bool = True,
     write_per_card_json: bool = False,
@@ -1015,6 +1059,14 @@ def ingest_mtg_catalog(
                         if isinstance(pt, Mapping) and pt.get("component") == "meld_result" and pt.get("id") == card.get("id"):
                             meld_results[str(card["id"])] = card
             raw_by_set[sc].extend(live_cards)
+
+    if readiness is not None:
+        rules = {item["set_id"]: item for item in readiness["ready_sets"]}
+        if readiness["game"] != "mtg" or set(rules) != wanted_sets or set(raw_by_set) != wanted_sets:
+            raise MtgPullError("MTG pull does not match detected ready sets")
+        for sc, rule in rules.items():
+            if rule.get("is_open_ended"):
+                raw_by_set[sc] = filter_ready_promos(raw_by_set[sc], rule)
 
     if oracle_tags_json is not None:
         if not oracle_tags_json.is_file():
@@ -1228,6 +1280,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--data-root", type=Path, default=DEFAULT_MTG_DATA_ROOT)
     parser.add_argument("--bulk-jsonl", type=Path, default=DEFAULT_BULK_JSONL)
+    parser.add_argument("--readiness-json", type=Path, help="MTG detector output with exact open-ended selections")
     parser.add_argument("--sets-cache", type=Path, default=DEFAULT_SETS_CACHE)
     parser.add_argument(
         "--oracle-tags-json",
@@ -1266,6 +1319,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sets_cache_path=args.sets_cache,
             oracle_tags_json=args.oracle_tags_json,
             selected_sets=args.set_code,
+            readiness=json.loads(args.readiness_json.read_bytes()) if args.readiness_json else None,
             download_images=not args.skip_images,
             write_per_card_json=args.write_per_card_json,
             workers=args.workers,

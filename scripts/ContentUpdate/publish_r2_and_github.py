@@ -381,7 +381,7 @@ def execute_publish_plan(plan: dict[str, Any], *, aws_cli: str = "aws", gh_cli: 
                         remote_asset["digest"] == f"sha256:{fitem['sha256']}",
                         f"retained GitHub asset digest mismatch: {rtag}/{fitem['name']}",
                     )
-                head = subprocess.run([*args, "head-object", "--key", fitem["r2Key"]], capture_output=True, text=True)
+                head = subprocess.run([*args[:2], "head-object", *args[2:], "--key", fitem["r2Key"]], capture_output=True, text=True)
                 require(head.returncode == 0, f"retained R2 object missing: {fitem['r2Key']}")
                 rmeta = json.loads(head.stdout)
                 require(rmeta.get("ContentLength") == fitem["bytes"], f"retained R2 size mismatch: {fitem['r2Key']}")

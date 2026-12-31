@@ -174,9 +174,9 @@ jobs:
         run: |
           set -euo pipefail
           folder=$(mktemp -d "$RUNNER_TEMP/web-prices.XXXXXXXX")
-          if [[ -f "$STATE/prices/mtg/prices-v1.json" ]]; then
-            mkdir -p "$folder/prices/mtg"
-            cp "$STATE/prices/mtg/prices-v1.json" "$folder/prices/mtg/prices-v1.json"
+          # Restore the manifest together with sibling feeds before any partial rebuild.
+          if [[ -d "$STATE/prices" ]]; then
+            cp -R "$STATE/prices" "$folder/prices"
           fi
           args=(--output "$folder/prices.json" --output-v2 "$folder/prices-v2.json"
                 --per-game-dir "$folder/prices"
@@ -198,11 +198,6 @@ jobs:
             if [[ ! -f "$folder/prices-v2.json" && -f "$STATE/prices-v2.json" ]]; then
               cp "$STATE/prices-v2.json" "$folder/prices-v2.json"
               rm -rf "$folder/history"; cp -R "$STATE/history" "$folder/history"
-              if [[ -d "$STATE/prices" && ! -f "$folder/prices/pokemon/prices-v1.json" ]]; then
-                rm -rf "$folder/prices"; cp -R "$STATE/prices" "$folder/prices"
-              elif [[ -d "$STATE/prices/mtg" && ! -f "$folder/prices/mtg/prices-v1.json" ]]; then
-                mkdir -p "$folder/prices"; cp -R "$STATE/prices/mtg" "$folder/prices/mtg"
-              fi
             fi
             if [[ ! -d "$folder/ck" && -d "$STATE/ck" ]]; then
               cp -R "$STATE/ck" "$folder/ck"

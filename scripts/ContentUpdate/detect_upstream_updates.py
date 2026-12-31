@@ -459,26 +459,7 @@ class ScryfallAdapter(UpstreamAdapter):
             url = str(page.get("next_page")) if page.get("has_more") and page.get("next_page") else None
         return cards
 
-    @staticmethod
-    def _has_image(card: Mapping[str, Any]) -> bool:
-        image_status = str(card.get("image_status") or "").strip().lower()
-        if image_status in {"missing", "placeholder"}:
-            return False
-        uris = card.get("image_uris")
-        if isinstance(uris, Mapping):
-            url = uris.get("normal") or uris.get("large") or uris.get("small")
-            if isinstance(url, str) and url.strip() and "placeholder" not in url.lower():
-                return True
-        faces = card.get("card_faces")
-        if isinstance(faces, list) and faces:
-            f0 = faces[0]
-            if isinstance(f0, Mapping):
-                f_uris = f0.get("image_uris")
-                if isinstance(f_uris, Mapping):
-                    furl = f_uris.get("normal") or f_uris.get("large") or f_uris.get("small")
-                    if isinstance(furl, str) and furl.strip() and "placeholder" not in furl.lower():
-                        return True
-        return False
+    _has_image = staticmethod(mtg_puller.has_ready_image)
 
     def detect(
         self,
@@ -577,7 +558,7 @@ class ScryfallAdapter(UpstreamAdapter):
                     "card_count": len(cards) if bulk_cards_by_set is not None else card_count,
                     "existing_count": existing_count or 0,
                     "new_cards_count": len(new_ids),
-                    "new_card_ids": new_ids[:50],
+                    "new_card_ids": new_ids,
                     "is_open_ended": True,
                 })
                 continue
