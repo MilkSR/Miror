@@ -36,6 +36,8 @@ import gzip
 import json
 import re
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -76,6 +78,19 @@ class DetectorError(RuntimeError):
     """Fail-closed upstream update detection error."""
 
 
+class DetectorHttpError(DetectorError):
+    """HTTP error carrying the status code and failing URL."""
+
+    def __init__(self, status: int, url: str, message: str | None = None) -> None:
+        self.status = int(status)
+        self.url = str(url)
+        super().__init__(message or f"HTTP {self.status} for {self.url}")
+
+
+_SCRYFALL_RATE_LOCK = threading.Lock()
+_LAST_SCRYFALL_CALL = 0.0
+
+
 def parse_iso_date(value: Any) -> dt.date | None:
     text = str(value or "").strip()
     if not text:
@@ -100,25 +115,59 @@ def _validate_url(url: str) -> str:
     return url
 
 
-def default_http_get_json(url: str, *, timeout: float = 30.0) -> Any:
+def default_http_get_json(url: str, *, timeout: float = 30.0, retries: int = 4) -> Any:
+    global _LAST_SCRYFALL_CALL
     _validate_url(url)
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "application/json",
-            "Accept-Encoding": "gzip",
-        },
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    last_exc: Exception | None = None
+    for attempt in range(max(1, retries)):
+        if host == "api.scryfall.com":
+            with _SCRYFALL_RATE_LOCK:
+                wait = (_LAST_SCRYFALL_CALL + 0.115) - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+                _LAST_SCRYFALL_CALL = time.monotonic()
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "application/json",
+                "Accept-Encoding": "gzip",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                final_url = resp.geturl() or url
+                _validate_url(final_url)
+                body = resp.read(25 * 1024 * 1024 + 1)
+                if len(body) > 25 * 1024 * 1024:
+                    raise DetectorError(f"Response exceeded 25 MiB cap: {url}")
+                if resp.headers.get("Content-Encoding") == "gzip":
+                    body = gzip.decompress(body)
+                return json.loads(body.decode("utf-8-sig"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise DetectorHttpError(404, url) from exc
+            last_exc = DetectorHttpError(exc.code, url)
+            if exc.code == 429 or 500 <= exc.code < 600:
+                if attempt + 1 < retries:
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    try:
+                        delay = max(1.0, float(retry_after)) if retry_after else 0.75 * (2**attempt)
+                    except (TypeError, ValueError):
+                        delay = 0.75 * (2**attempt)
+                    time.sleep(min(delay, 10.0))
+                    continue
+            raise last_exc from exc
+    if last_exc is not None:
+        raise last_exc
+    raise DetectorError(f"Request failed for {url}")
+
+
+def _is_http_404(exc: BaseException) -> bool:
+    return (isinstance(exc, DetectorHttpError) and exc.status == 404) or (
+        isinstance(exc, urllib.error.HTTPError) and exc.code == 404
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        final_url = resp.geturl() or url
-        _validate_url(final_url)
-        body = resp.read(25 * 1024 * 1024 + 1)
-        if len(body) > 25 * 1024 * 1024:
-            raise DetectorError(f"Response exceeded 25 MiB cap: {url}")
-        if resp.headers.get("Content-Encoding") == "gzip":
-            body = gzip.decompress(body)
-        return json.loads(body.decode("utf-8-sig"))
 
 
 @dataclass
@@ -186,7 +235,14 @@ class ScryfallAdapter(UpstreamAdapter):
         url: str | None = f"https://api.scryfall.com/cards/search?{query}"
         cards: list[dict[str, Any]] = []
         while url:
-            page = fetch_json(url)
+            try:
+                page = fetch_json(url)
+            except (DetectorHttpError, urllib.error.HTTPError) as exc:
+                if _is_http_404(exc):
+                    # Scryfall returns HTTP 404 when a /cards/search query matches 0 cards.
+                    print(f"WARNING: Scryfall returned 404 (no matching cards) for set {set_code}: {url}", file=sys.stderr)
+                    break
+                raise
             if not isinstance(page, Mapping):
                 break
             data = page.get("data")
@@ -404,7 +460,18 @@ class TcgdexAdapter(UpstreamAdapter):
                 continue
 
             detail_url = f"{self.SETS_URL}/{urllib.parse.quote(remote_id, safe='')}"
-            detail = fetch_json(detail_url)
+            try:
+                detail = fetch_json(detail_url)
+            except (DetectorHttpError, urllib.error.HTTPError) as exc:
+                if _is_http_404(exc):
+                    print(f"WARNING: TCGdex returned 404 for set {remote_id}: {detail_url}", file=sys.stderr)
+                    result.deferred_sets.append({
+                        "remote_set_id": remote_id,
+                        "reason": "upstream_404_not_found",
+                        "url": detail_url,
+                    })
+                    continue
+                raise
             if not isinstance(detail, Mapping):
                 continue
 
