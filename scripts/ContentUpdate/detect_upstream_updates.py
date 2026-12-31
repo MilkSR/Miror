@@ -846,7 +846,7 @@ class TcgdexAdapter(UpstreamAdapter):
                     "scrydex_fallback": scrydex_fallback_count,
                     "existing_count": existing_count or 0,
                     "new_cards_count": len(new_promo_ids),
-                    "new_card_ids": new_promo_ids[:50],
+                    "new_card_ids": new_promo_ids,
                 })
                 continue
 
@@ -874,7 +874,7 @@ class TcgdexAdapter(UpstreamAdapter):
                             "scrydex_fallback": scrydex_fallback_count,
                             "existing_count": existing_count or 0,
                             "new_cards_count": len(new_ids),
-                            "new_card_ids": new_ids[:50],
+                            "new_card_ids": new_ids,
                         })
                     continue
                 ready_full_sets.append({

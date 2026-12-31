@@ -426,7 +426,10 @@ def sign_release(
         sha256_file(directory / INDEX_BIN),
         hashlib.sha256(body).digest(),
     )
-    signature = load_private_key(private_pem).sign(message, ec.ECDSA(hashes.SHA256()))
+    signature = load_private_key(private_pem).sign(
+        message,
+        ec.ECDSA(hashes.SHA256(), deterministic_signing=True),
+    )
     line = format_signature_line_v2(key_id, pack_id, version, format_gen, signature)
 
     # Written body-first so a crash mid-write cannot leave a file whose signature does
