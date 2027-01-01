@@ -5,11 +5,11 @@ Implements the **Full-Set Readiness Policy** (no partial spoiler-trickle pack ch
   - ``ScryfallAdapter`` (``mtg``):
       * Polls ``https://api.scryfall.com/sets`` (``digital == false``, ``card_count > 0``).
       * Only marks a new expansion/supplemental set ready when complete:
-        (``released_at <= today`` OR paper-EN scannable cards >= ``printed_size``),
+        released and at target size (bulk data permits >=90% after 14 days),
         with 100% image coverage across playable cards (excluding recorded
         ``catalog_only_card_ids`` like ``astx``/``amh2`` and non-EN-only sets).
       * Open-ended year-long promo/token sets without ``printed_size`` coalesce until
-        ``>= 14`` days since last publish (or piggyback onto a ready full set), and
+        >=8 new cards AND >=14 days since last publish (or piggyback on a ready full set), and
         only pull cards with ``released_at <= today`` and available images.
   - ``TcgdexAdapter`` (``pokemon``):
       * Polls ``https://api.tcgdex.net/v2/en/sets`` + set details.
@@ -19,10 +19,9 @@ Implements the **Full-Set Readiness Policy** (no partial spoiler-trickle pack ch
       * **Never auto-mints hyphenated local set IDs**: unknown irregular/hyphenated
         remote set IDs are routed to ``amber_reasons`` for human review.
       * Checks full-set scannable readiness across TCGdex + Scrydex fallback
-        (``scannable_cards >= cardCount.official`` OR ``releaseDate <= today`` with
-        full main-set images).
+        (official count when available, with images for all listed cards).
       * Coalesces open-ended promo trickles (``svp``, ``mep``) + ``pending_backlog.json``
-        retries on a 14-day window (or alongside a ready full set).
+        retries until >=8 cards and >=14 days since publication (or alongside a full set).
 
 Supports ``--offline-fixtures`` and mock transport injection for deterministic tests.
 """
@@ -322,7 +321,8 @@ class DetectionContext:
     @property
     def days_since_last_publish(self) -> int:
         if self.last_publish_date is None:
-            return self.coalesce_days
+            # A missing timestamp cannot establish that the cooldown elapsed.
+            return 0
         return max(0, (self.today - self.last_publish_date).days)
 
 
@@ -479,12 +479,14 @@ class ScryfallAdapter(UpstreamAdapter):
         ready_full_sets: list[dict[str, Any]] = []
         open_ended_candidates: list[dict[str, Any]] = []
 
+        seen_codes: set[str] = set()
         for meta in rows:
             if not isinstance(meta, Mapping):
                 continue
             code = str(meta.get("code") or "").strip().lower()
-            if not code or meta.get("digital"):
+            if not code or meta.get("digital") or code in seen_codes:
                 continue
+            seen_codes.add(code)
             card_count = int(meta.get("card_count") or 0)
             if card_count <= 0:
                 continue
@@ -518,6 +520,30 @@ class ScryfallAdapter(UpstreamAdapter):
                     continue
                 cards = []
 
+            # Skip historical pre-horizon sets absent from existing baseline.
+            if code not in ctx.existing_sets and not is_open_ended and released_at is not None and released_at < ctx.baseline_horizon:
+                continue
+
+            # Exclude known catalog-only sets from blocking readiness checks
+            if code in ctx.known_catalog_only_sets:
+                result.deferred_sets.append({
+                    "set_id": code,
+                    "reason": "known_catalog_only_set",
+                    "card_count": len(cards) if bulk_cards_by_set is not None else card_count,
+                })
+                continue
+
+            if bulk_cards_by_set is None:
+                if code in ctx.existing_sets and not is_open_ended:
+                    continue  # Reconciliation needs a bulk snapshot.
+                cards = self._playable_cards_for_set(code, fetch_json)
+            # The puller selects by normalized collector number. Ambiguous rows
+            # cannot contribute to either a full set or a standalone promo batch.
+            numbers = [str(card.get("collector_number") or "").strip().lower() for card in cards]
+            if "" in numbers or len(set(numbers)) != len(numbers):
+                result.deferred_sets.append({"set_id": code, "reason": "missing_or_duplicate_collector_number"})
+                continue
+
             # Reconcile late-added cards in already-shipped post-horizon non-promo sets.
             if code in ctx.existing_sets and not is_open_ended:
                 if bulk_cards_by_set is not None and (released_at is None or released_at >= ctx.baseline_horizon):
@@ -546,22 +572,7 @@ class ScryfallAdapter(UpstreamAdapter):
                         })
                 continue
 
-            # Skip historical pre-horizon sets absent from existing baseline.
-            if code not in ctx.existing_sets and not is_open_ended and released_at is not None and released_at < ctx.baseline_horizon:
-                continue
-
-            # Exclude known catalog-only sets from blocking readiness checks
-            if code in ctx.known_catalog_only_sets:
-                result.deferred_sets.append({
-                    "set_id": code,
-                    "reason": "known_catalog_only_set",
-                    "card_count": len(cards) if bulk_cards_by_set is not None else card_count,
-                })
-                continue
-
             if is_open_ended:
-                if bulk_cards_by_set is None:
-                    cards = self._playable_cards_for_set(code, fetch_json)
                 new_ids = sorted(
                     f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}"
                     for c in cards
@@ -588,8 +599,6 @@ class ScryfallAdapter(UpstreamAdapter):
 
             # New or growing expansion/supplemental set: enforce Full-Set Readiness Policy.
             date_ready = released_at is not None and released_at <= ctx.today
-            if bulk_cards_by_set is None:
-                cards = self._playable_cards_for_set(code, fetch_json)
             if not cards:
                 result.deferred_sets.append({
                     "set_id": code,
@@ -742,6 +751,7 @@ class TcgdexAdapter(UpstreamAdapter):
         prev_pending = ctx.pending_backlog.get("pendingSets") if isinstance(ctx.pending_backlog, Mapping) else None
         prev_pending_set = {str(s) for s in (prev_pending or [])}
 
+        seen_local_ids: set[str] = set()
         for stub in set_stubs:
             if not isinstance(stub, Mapping):
                 continue
@@ -840,6 +850,19 @@ class TcgdexAdapter(UpstreamAdapter):
                     "reason": "unmapped_hyphenated_set_id_requires_human_registry_entry",
                     "name": str(detail.get("name") or remote_id),
                 })
+                continue
+
+            # Match the puller's remote IDs and the database's normalized local IDs.
+            if local_id in seen_local_ids:
+                continue
+            seen_local_ids.add(local_id)
+            remote_ids = {str(row.get("id") or "").strip() for row in card_stubs if isinstance(row, Mapping)}
+            local_numbers = {tcgdex_puller.local_number(row.get("localId"))
+                             for row in card_stubs if isinstance(row, Mapping)}
+            if ("" in remote_ids or "" in local_numbers or len(remote_ids) != len(card_stubs)
+                    or len(local_numbers) != len(card_stubs)):
+                result.deferred_sets.append({"set_id": local_id, "reason": "missing_or_duplicate_card_id"})
+                backlog_pending_retries.append(local_id)
                 continue
 
             # Count scannable cards via TCGdex image OR Scrydex fallback mapping.

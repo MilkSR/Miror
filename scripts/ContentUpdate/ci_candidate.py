@@ -55,6 +55,7 @@ def stage(build_root, candidate, detection, game, version):
         "game": game, "baseline_version": version, "next_version": version + 1,
         "ready_set_ids": [item["set_id"] for item in report["ready_sets"]],
         "amber_reasons": report["amber_reasons"],
+        "batch_only": all(item.get("is_open_ended") for item in report["ready_sets"]),
     }
     (candidate / "candidate_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
@@ -82,6 +83,15 @@ def verify(candidate, baseline_dir, game, version, verdict, digest):
     result = json.loads(verdict.read_bytes())
     if rc and result["verdict"] != "RED":
         raise ValueError("Verifier failed without a RED verdict")
+    # Count actual new database identities against the verified baseline. Preserve
+    # full-set piggybacking and compatibility with pending pre-marker bundles.
+    if result["verdict"] in ("GREEN", "AMBER"):
+        from detect_upstream_updates import DEFAULT_MIN_PROMO_BATCH_CARDS
+        minimum = DEFAULT_MIN_PROMO_BATCH_CARDS if meta.get("batch_only") else 1
+        if result["new_cards"] < minimum:
+            result["verdict"] = "RED"
+            result["reasons"].append(f"Only {result['new_cards']} new cards against baseline; expected >= {minimum}")
+            rc = 1
     result["candidate_sha256"] = digest
     verdict.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return rc
