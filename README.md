@@ -29,16 +29,18 @@ iPhone sessions).
 
 ## Source availability
 
-Miror is being made source available in stages. **Only Miror Link is currently
-source available in this repository**, together with the narrow collection
-manifest and signed-content boundaries needed for its peer-facing behavior.
+Miror is being made source available in stages. In addition to **Miror Link**
+(and the narrow collection manifest and signed-content boundaries needed for its
+peer-facing behavior), this repository publishes the `miror.dog/s` web collection
+viewer, content-pack signing/verification tooling, and the automated content and
+daily price publication pipelines.
 
-This snapshot reflects the `0.17.x` single-pack (`content-vN`, `#miror-sig-v1`)
+The Link snapshot reflects the `0.17.x` single-pack (`content-vN`, `#miror-sig-v1`)
 Miror Link release line; `1.0` extends Link content relay to per-game
 `#miror-sig-v2` packs (`<game>-v<N>`, up to 384/512 MiB) while preserving nearby
-collection-browsing compatibility with `0.17.x` devices. The rest of the Miror
-application (including the scanner, general collection-management code, and most
-application screens) remains private for now.
+collection-browsing compatibility with `0.17.x` devices. The core mobile
+application (including the camera scanner, general collection-management code,
+and most application screens) remains private.
 
 ## Miror Link
 

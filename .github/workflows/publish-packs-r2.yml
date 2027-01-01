@@ -21,7 +21,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: miror-web-prices
+  group: content-pack-promotion
   cancel-in-progress: false
 
 jobs:
@@ -84,8 +84,8 @@ jobs:
       - name: Reverify signed bytes and publish immutable objects before both directories
         env:
           GH_TOKEN: ${{ github.token }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}

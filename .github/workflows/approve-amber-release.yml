@@ -19,7 +19,7 @@ on:
         required: true
         type: string
       artifact_run_id:
-        description: "GitHub Actions run ID in private R2 candidates/<run_id>/<game>/"
+        description: "GitHub Actions run ID holding candidate-bundle-<game> and candidate-verdict-<game>"
         required: true
         type: string
       approval_reason:
@@ -66,30 +66,51 @@ jobs:
       - name: Install dependencies
         run: "python -m pip install --require-hashes --only-binary=:all: -r scripts/ContentUpdate/ci_workflows/requirements.lock"
 
-      - name: Download digest-bound candidate bundle and verdict from private R2
+      - name: Download digest-bound candidate bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-bundle-${{ inputs.game }}
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: /tmp/amber-in
+
+      - name: Decrypt private candidate before checking its independent digest
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_READ_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_READ_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          ARTIFACT_KEY: ${{ secrets.BUILDER_ARTIFACT_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          : "${ARTIFACT_KEY:?Missing BUILDER_ARTIFACT_PASSPHRASE}"
+          gpg --batch --pinentry-mode loopback --passphrase-fd 0 --decrypt \
+            --output /tmp/amber-in/candidate-bundle.tar.gz /tmp/amber-in/candidate-bundle.tar.gz.gpg <<< "$ARTIFACT_KEY"
+
+      - name: Download digest-bound verdict artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-verdict-${{ inputs.game }}
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: /tmp/amber-verdict
+
+      - name: Restore private builder state (read-only)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_READ_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_READ_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
           BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
-          BUILDER_CANDIDATE_BUCKET: ${{ vars.BUILDER_CANDIDATE_BUCKET || vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
         run: |
           set -euo pipefail
-          mkdir -p /tmp/amber-in /tmp/amber-verdict /tmp/amber-work "/tmp/builder-state/${GAME}"
-          aws s3 cp "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${ARTIFACT_RUN_ID}/${GAME}/candidate-bundle.tar.gz" \
-            /tmp/amber-in/candidate-bundle.tar.gz \
-            --endpoint-url "${R2_ENDPOINT_URL}"
-          aws s3 cp "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${ARTIFACT_RUN_ID}/${GAME}/verdict.json" \
-            /tmp/amber-verdict/verdict.json \
-            --endpoint-url "${R2_ENDPOINT_URL}"
+          : "${AWS_ACCESS_KEY_ID:?Missing BUILDER_STATE_READ_KEY_ID}"
+          : "${AWS_SECRET_ACCESS_KEY:?Missing BUILDER_STATE_READ_SECRET}"
+          mkdir -p /tmp/amber-work "/tmp/builder-state/${GAME}"
           aws s3 sync "s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/" "/tmp/builder-state/${GAME}/" \
             --endpoint-url "${R2_ENDPOINT_URL}"
 
       - name: Verify candidate_sha256, artifact-bound baseline_version, live_latest, and AMBER verdict
         env:
           LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
+          FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
         run: |
           set -euo pipefail
           ACTUAL="$(sha256sum /tmp/amber-in/candidate-bundle.tar.gz | awk '{print $1}')"
@@ -97,7 +118,7 @@ jobs:
             echo "DENIED: candidate_sha256 mismatch (expected=$EXPECTED actual=$ACTUAL)" >&2
             exit 1
           fi
-          tar -xzf /tmp/amber-in/candidate-bundle.tar.gz -C /tmp/amber-work
+          python scripts/ContentUpdate/ci_candidate.py unpack /tmp/amber-in/candidate-bundle.tar.gz /tmp/amber-work
           python - <<'PY'
           import json, os
           with open('/tmp/amber-verdict/verdict.json') as src:
@@ -105,30 +126,45 @@ jobs:
           if verdict['verdict'] != 'AMBER' or verdict['candidate_sha256'] != os.environ['EXPECTED']:
               raise SystemExit('Expected a digest-bound AMBER verdict')
           PY
-          curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/amber-work/existing-packs-manifest.json
+          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest --require-all \
+            --url "$LIVE_PACKS_MANIFEST_URL" \
+            --url "$FALLBACK_PACKS_MANIFEST_URL" \
+            --output /tmp/amber-work/existing-packs-manifest.json \
+            --status-json /tmp/amber-work/manifest-status.json
 
       - name: Recheck live baseline and rerun verify_content_release.py with the same detector flags
         id: pre_publish_check
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
           BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?Missing BUILDER_STATE_WRITE_KEY_ID}"
+          : "${AWS_SECRET_ACCESS_KEY:?Missing BUILDER_STATE_WRITE_SECRET}"
           python scripts/ContentUpdate/manage_builder_state.py reconcile \
             --storage-dir /tmp/builder-state \
             --game "$GAME" \
             --live-manifest /tmp/amber-work/existing-packs-manifest.json \
-            --r2-bucket "$BUILDER_STATE_BUCKET" > /tmp/reconcile-result.json
-          REC_ACTION="$(python -c "import json; print(json.load(open('/tmp/reconcile-result.json')).get('action',''))")"
-          if [ "$REC_ACTION" = "reconciled" ]; then
+            --r2-bucket "$BUILDER_STATE_BUCKET" \
+            --result-json /tmp/reconcile-result.json
+          ALREADY="$(python -c "import json; d=json.load(open('/tmp/reconcile-result.json')); print('true' if d.get('action')=='reconciled' and int(d.get('toVersion') or 0)==int('${NEXT_VER}') and d.get('candidateSha256')=='${EXPECTED}' else 'false')")"
+          if [ "$ALREADY" = "true" ]; then
             echo "already_published=true" >> "$GITHUB_OUTPUT"
             echo "Private state reconciled to already-published ${GAME}-v${NEXT_VER}."
             exit 0
           fi
+          python scripts/ContentUpdate/manage_builder_state.py guard-pending \
+            --storage-dir /tmp/builder-state \
+            --game "$GAME" \
+            --version "$NEXT_VER" \
+            --candidate-sha256 "$EXPECTED" \
+            --live-manifest /tmp/amber-work/existing-packs-manifest.json \
+            --github-repo MilkSR/Miror
           echo "already_published=false" >> "$GITHUB_OUTPUT"
           python scripts/ContentUpdate/ci_candidate.py baseline "$GAME" "$BASE_VER" \
             /tmp/amber-work/existing-packs-manifest.json "/tmp/baseline/$GAME"
@@ -182,6 +218,10 @@ jobs:
           if [ -f "/tmp/amber-work/state_update/pack_identity_registry.json" ]; then
             REG_ARG="--registry /tmp/amber-work/state_update/pack_identity_registry.json"
           fi
+          BACKLOG_ARG=""
+          if [ -f "/tmp/amber-work/state_update/pending_backlog.json" ]; then
+            BACKLOG_ARG="--pending-backlog /tmp/amber-work/state_update/pending_backlog.json"
+          fi
           python scripts/ContentUpdate/manage_builder_state.py bootstrap \
             --storage-dir /tmp/new-state \
             --game "$GAME" \
@@ -191,37 +231,41 @@ jobs:
             --reuse-anchors-from "/tmp/builder-state/${GAME}" \
             --cache-dir /tmp/amber-work/state_update/_cache \
             $REG_ARG \
-            $FEATS_ARG
+            $FEATS_ARG \
+            $BACKLOG_ARG
           python scripts/ContentUpdate/manage_builder_state.py verify --storage-dir /tmp/new-state --game "$GAME" --require-anchors
+          cp -a /tmp/amber-in/candidate-bundle.tar.gz "/tmp/new-state/$GAME/candidate-bundle.tar.gz"
           python scripts/ContentUpdate/manage_builder_state.py write-receipt \
             --storage-dir /tmp/new-state \
             --game "$GAME" \
             --baseline-version "$BASE_VER" \
             --version "$NEXT_VER" \
             --candidate-sha256 "$EXPECTED" \
-            --candidate-bundle-key "candidates/${ARTIFACT_RUN_ID}/${GAME}/candidate-bundle.tar.gz" \
+            --candidate-bundle-key "builder-state/${GAME}/pending-v${NEXT_VER}/${EXPECTED}/candidate-bundle.tar.gz" \
             --manifest /tmp/amber-work/packs-manifest.json
 
       - name: Stage verified next private state to pending-vN before public publish
         if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
           BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
         run: |
           set -euo pipefail
-          aws s3 sync "/tmp/new-state/$GAME/" \
-            "s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/pending-v${NEXT_VER}/" \
-            --delete --endpoint-url "$R2_ENDPOINT_URL"
+          pending="s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/pending-v${NEXT_VER}/"
+          # Publish a complete digest-specific payload first. Only then switch the receipt.
+          aws s3 cp "/tmp/new-state/$GAME/" "$pending$EXPECTED/" --recursive --endpoint-url "$R2_ENDPOINT_URL"
+          aws s3 cp "/tmp/new-state/$GAME/promotion_receipt.json" "${pending}promotion_receipt.json" \
+            --endpoint-url "$R2_ENDPOINT_URL"
 
       - name: Publish signed pack to public origins
         if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
@@ -230,7 +274,7 @@ jobs:
         run: |
           set -euo pipefail
           : "${GH_TOKEN:?Missing public publisher token}"
-          : "${AWS_ACCESS_KEY_ID:?Missing CDN publisher}" "${AWS_SECRET_ACCESS_KEY:?Missing CDN publisher}"
+          : "${AWS_ACCESS_KEY_ID:?Missing R2_PUBLISH_KEY_ID}" "${AWS_SECRET_ACCESS_KEY:?Missing R2_PUBLISH_SECRET}"
           python scripts/ContentUpdate/publish_r2_and_github.py \
             --manifest /tmp/amber-work/packs-manifest.json \
             --staging-root /tmp/amber-work/r2-staging \
@@ -244,8 +288,8 @@ jobs:
       - name: Advance private state before changelogs or downstream jobs
         if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
@@ -254,7 +298,7 @@ jobs:
           set -euo pipefail
           target="s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}"
           aws s3 cp "/tmp/new-state/$GAME/" "$target/" --recursive \
-            --exclude latest.json --exclude promotion_receipt.json --endpoint-url "$R2_ENDPOINT_URL"
+            --exclude latest.json --exclude promotion_receipt.json --exclude candidate-bundle.tar.gz --endpoint-url "$R2_ENDPOINT_URL"
           aws s3 cp "/tmp/new-state/$GAME/latest.json" "$target/latest.json" --endpoint-url "$R2_ENDPOINT_URL"
           aws s3 rm "$target/pending-v${NEXT_VER}/" --recursive --endpoint-url "$R2_ENDPOINT_URL"
           aws s3 cp "/tmp/amber-work/${GAME}-v${NEXT_VER}.md" \

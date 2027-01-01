@@ -33,6 +33,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -397,10 +399,6 @@ def upload_to_r2_dry_run_or_cli(
     env = dict(os.environ)
     env.setdefault("AWS_DEFAULT_REGION", "auto")
     env.setdefault("AWS_REQUEST_CHECKSUM_CALCULATION", "when_required")
-    if not env.get("AWS_ACCESS_KEY_ID") and env.get("R2_ACCESS_KEY_ID"):
-        env["AWS_ACCESS_KEY_ID"] = env["R2_ACCESS_KEY_ID"]
-    if not env.get("AWS_SECRET_ACCESS_KEY") and env.get("R2_SECRET_ACCESS_KEY"):
-        env["AWS_SECRET_ACCESS_KEY"] = env["R2_SECRET_ACCESS_KEY"]
     for path in sorted(local_dir.rglob("*"), key=lambda p: (p.name == "latest.json", p)):
         if not path.is_file():
             continue
@@ -589,6 +587,154 @@ def write_promotion_receipt(
     return receipt
 
 
+def select_live_manifest(
+    urls: Sequence[str],
+    output_path: Path,
+    *,
+    status_json: Path | None = None,
+    timeout: int = 30,
+    require_all: bool = False,
+) -> dict[str, Any]:
+    """Fetch all reachable ``packs-manifest.json`` origins and select the highest version per game.
+
+    Prevents an interrupted publication (GitHub ``web-prices`` updated while R2 CDN still lags)
+    from making ``reconcile`` or ``guard-pending`` believe the older version is still live.
+    """
+    loaded: list[tuple[str, dict[str, Any]]] = []
+    errors: dict[str, str] = {}
+    for url in urls:
+        clean = str(url or "").strip()
+        if not clean:
+            continue
+        try:
+            req = urllib.request.Request(
+                clean,
+                headers={"User-Agent": "MirorBuilderState/1.0", "Cache-Control": "no-cache"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                doc = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(doc, Mapping) or int(doc.get("schemaVersion") or 0) != 1 or not isinstance(doc.get("packs"), Mapping):
+                raise ValueError("invalid packs-manifest.json envelope")
+            loaded.append((clean, dict(doc)))
+        except Exception as exc:  # noqa: BLE001
+            errors[clean] = f"{type(exc).__name__}: {exc}"
+    if not loaded or (require_all and (errors or len({url for url, _ in loaded}) < 2)):
+        raise BuilderStateError(f"Required packs-manifest.json origins unavailable: {errors}")
+
+    merged = json.loads(json.dumps(loaded[0][1]))
+    merged_packs: dict[str, Any] = dict(merged.get("packs") or {})
+    selected_from: dict[str, str] = {
+        g: loaded[0][0] for g in merged_packs if isinstance(merged_packs.get(g), Mapping)
+    }
+    for origin_url, doc in loaded[1:]:
+        for game, entry in (doc.get("packs") or {}).items():
+            if not isinstance(entry, Mapping):
+                continue
+            cur = merged_packs.get(game)
+            cur_ver = int(cur.get("version") or 0) if isinstance(cur, Mapping) else -1
+            cand_ver = int(entry.get("version") or 0)
+            if cand_ver == cur_ver and cur.get("files") != entry.get("files"):
+                raise BuilderStateError(f"Conflicting immutable {game}-v{cand_ver} manifest files")
+            if cand_ver > cur_ver:
+                merged_packs[game] = dict(entry)
+                selected_from[game] = origin_url
+    merged["packs"] = merged_packs
+
+    origins_behind: dict[str, list[str]] = {}
+    for game, best_entry in merged_packs.items():
+        if not isinstance(best_entry, Mapping):
+            continue
+        best_ver = int(best_entry.get("version") or 0)
+        behind: list[str] = []
+        for origin_url, doc in loaded:
+            e = (doc.get("packs") or {}).get(game)
+            e_ver = int(e.get("version") or 0) if isinstance(e, Mapping) else 0
+            if e_ver < best_ver:
+                behind.append(origin_url)
+        for failed_url in errors:
+            if failed_url not in behind:
+                behind.append(failed_url)
+        if behind:
+            origins_behind[game] = behind
+
+    atomic_write_json(output_path, merged)
+    status = {
+        "selectedFrom": selected_from,
+        "versions": {g: int(e.get("version") or 0) for g, e in merged_packs.items() if isinstance(e, Mapping)},
+        "originsBehind": origins_behind,
+        "errors": errors,
+    }
+    if status_json is not None:
+        atomic_write_json(status_json, status)
+    return status
+
+
+def _pending_payload(pending: Path, receipt: Mapping[str, Any]) -> Path:
+    digest = str(receipt.get("candidateSha256") or "")
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise BuilderStateError("Invalid pending candidate digest")
+    # Older receipts stored the payload directly under pending-vN.
+    key = str(receipt.get("candidateBundleKey") or "")
+    return pending / digest if key.endswith(f"/{digest}/candidate-bundle.tar.gz") else pending
+
+
+def guard_pending_state(
+    *,
+    storage_dir: Path,
+    game: str,
+    version: int,
+    candidate_sha256: str,
+    live_manifest_path: Path | None = None,
+    github_repo: str | None = None,
+    github_token: str | None = None,
+) -> dict[str, Any]:
+    """Refuse to overwrite ``pending-v<version>`` with a conflicting candidate once published or receipted."""
+    expected_sha = str(candidate_sha256).strip().lower()
+    game_dir = storage_dir.resolve() / game
+    if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha):
+        raise BuilderStateError("Invalid candidate digest")
+    receipt_path = game_dir / f"pending-v{version}" / "promotion_receipt.json"
+    if receipt_path.is_file():
+        existing = json.loads(receipt_path.read_text(encoding="utf-8"))
+        existing_sha = str(existing.get("candidateSha256") or "").strip().lower()
+        bundle = _pending_payload(receipt_path.parent, existing) / "candidate-bundle.tar.gz"
+        # A missing/corrupt bundle can be superseded only after a privileged, dual-origin
+        # and release-tag check. Each payload and its own receipt stay under its digest.
+        unusable = not bundle.is_file() or sha256_file(bundle) != existing_sha
+        if existing_sha != expected_sha and not (unusable and github_repo and live_manifest_path):
+            raise BuilderStateError(
+                f"Refusing to overwrite pending-v{version} for {game}: "
+                f"existing receipt candidateSha256={existing_sha} != {expected_sha}"
+            )
+    if live_manifest_path is not None:
+        live_manifest = json.loads(live_manifest_path.read_text(encoding="utf-8"))
+        live_entry = (live_manifest.get("packs") or {}).get(game)
+        if not isinstance(live_entry, Mapping) or int(live_entry.get("version") or 0) != version - 1:
+            raise BuilderStateError(f"Refusing to stage {game}-v{version}: public baseline mismatch")
+        latest = json.loads((game_dir / "latest.json").read_bytes())
+        if int(latest.get("version") or 0) != version - 1:
+            raise BuilderStateError(
+                f"Refusing to stage pending-v{version} for {game}: builder baseline mismatch"
+            )
+    if github_repo:
+        tag = f"{game}-v{version}"
+        url = f"https://api.github.com/repos/{github_repo.strip('/')}/releases/tags/{tag}"
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "MirorBuilderState/1.0"}
+        if github_token:
+            headers["Authorization"] = f"Bearer {github_token}"
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if resp.status == 200:
+                    raise BuilderStateError(
+                        f"Refusing to overwrite pending-v{version} for {game}: GitHub release {tag} already exists"
+                    )
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise BuilderStateError(f"Could not verify GitHub release absence for {tag}: HTTP {exc.code}") from exc
+    return {"ok": True, "game": game, "version": version, "candidateSha256": expected_sha}
+
+
 def reconcile_pending_state(
     *,
     storage_dir: Path,
@@ -636,7 +782,8 @@ def reconcile_pending_state(
                 and receipt.get("candidateSha256")
                 and receipt.get("candidateBundleKey")
             ):
-                atomic_write_json(pending_candidate_out, receipt)
+                payload = _pending_payload(pending_dir, receipt)
+                atomic_write_json(pending_candidate_out, {**receipt, "localBundle": str(payload / "candidate-bundle.tar.gz")})
                 return {
                     "action": "reuse_candidate",
                     "game": game,
@@ -654,7 +801,7 @@ def reconcile_pending_state(
             "localVersion": local_ver,
             "liveVersion": live_ver,
         }
-    if not (pending_dir / "latest.json").is_file() or not receipt_path.is_file():
+    if not receipt_path.is_file():
         return {
             "action": "missing_pending_receipt",
             "game": game,
@@ -670,6 +817,11 @@ def reconcile_pending_state(
     ):
         raise BuilderStateError(f"Pending promotion receipt mismatch for {game}-v{live_ver}")
 
+    payload_dir = _pending_payload(pending_dir, receipt)
+    if payload_dir != pending_dir and json.loads((payload_dir / "promotion_receipt.json").read_bytes()) != receipt:
+        raise BuilderStateError("Pending pointer does not match digest-bound receipt")
+    if int(json.loads((payload_dir / "latest.json").read_bytes()).get("version") or 0) != live_ver:
+        raise BuilderStateError("Pending builder version mismatch")
     live_files: dict[str, dict[str, Any]] = {}
     for f in live_entry.get("files") or ():
         if not isinstance(f, Mapping) or not f.get("name"):
@@ -690,7 +842,7 @@ def reconcile_pending_state(
     # Verify the pending state directory is complete and self-consistent.
     with tempfile.TemporaryDirectory() as tmp:
         tmp_root = Path(tmp)
-        shutil.copytree(pending_dir, tmp_root / game)
+        shutil.copytree(payload_dir, tmp_root / game)
         verify_local_state(tmp_root, game, require_anchors=True)
         if verify_live_signature:
             import ci_candidate
@@ -699,11 +851,12 @@ def reconcile_pending_state(
 
     # Promote files locally (latest.json last, excluding promotion_receipt.json).
     pending_files = [
-        p for p in sorted(pending_dir.rglob("*"), key=lambda p: (p.name == "latest.json", p))
-        if p.is_file() and p.name != "promotion_receipt.json"
+        p for p in sorted(payload_dir.rglob("*"), key=lambda p: (p.name == "latest.json", p))
+        if p.is_file() and p.name not in {"promotion_receipt.json", "candidate-bundle.tar.gz"}
+        and len(p.relative_to(payload_dir).parts[0]) != 64
     ]
     for src in pending_files:
-        rel = src.relative_to(pending_dir)
+        rel = src.relative_to(payload_dir)
         dest = game_dir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
@@ -715,17 +868,14 @@ def reconcile_pending_state(
         env = dict(os.environ)
         env.setdefault("AWS_DEFAULT_REGION", "auto")
         env.setdefault("AWS_REQUEST_CHECKSUM_CALCULATION", "when_required")
-        if not env.get("AWS_ACCESS_KEY_ID") and env.get("R2_ACCESS_KEY_ID"):
-            env["AWS_ACCESS_KEY_ID"] = env["R2_ACCESS_KEY_ID"]
-        if not env.get("AWS_SECRET_ACCESS_KEY") and env.get("R2_SECRET_ACCESS_KEY"):
-            env["AWS_SECRET_ACCESS_KEY"] = env["R2_SECRET_ACCESS_KEY"]
         endpoint = env.get("R2_ENDPOINT_URL")
-        if endpoint and env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"):
+        if not (endpoint and env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY")):
+            raise BuilderStateError("Missing dedicated builder state credentials or endpoint")
+        else:
             base_prefix = f"s3://{r2_bucket.strip('/')}/builder-state/{game}"
-            for p in sorted(game_dir.rglob("*"), key=lambda x: (x.name == "latest.json", x)):
-                if not p.is_file() or f"pending-v{live_ver}" in p.parts:
-                    continue
-                rel = p.relative_to(game_dir).as_posix()
+            for src in pending_files:
+                rel = src.relative_to(payload_dir).as_posix()
+                p = game_dir / rel
                 subprocess.run(
                     ["aws", "s3", "cp", str(p), f"{base_prefix}/{rel}", "--endpoint-url", endpoint],
                     check=True,
@@ -745,6 +895,7 @@ def reconcile_pending_state(
         "fromVersion": local_ver,
         "toVersion": live_ver,
         "r2Promoted": r2_promoted,
+        "candidateSha256": receipt["candidateSha256"],
     }
 
 
@@ -797,8 +948,23 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p_reconcile.add_argument("--live-manifest", type=Path, required=True)
     p_reconcile.add_argument("--r2-bucket", default=None)
     p_reconcile.add_argument("--pending-candidate-out", type=Path, default=None)
+    p_reconcile.add_argument("--result-json", type=Path, default=None)
     p_reconcile.add_argument("--skip-live-signature", action="store_true")
     p_reconcile.add_argument("--local-only", action="store_true")
+
+    p_sel = sub.add_parser("select-live-manifest", help="Merge reachable packs-manifest.json origins by highest version")
+    p_sel.add_argument("--url", action="append", required=True, dest="urls")
+    p_sel.add_argument("--output", type=Path, required=True)
+    p_sel.add_argument("--status-json", type=Path, default=None)
+    p_sel.add_argument("--require-all", action="store_true")
+
+    p_guard = sub.add_parser("guard-pending", help="Refuse overwriting pending-vN bound to a different/published candidate")
+    p_guard.add_argument("--storage-dir", type=Path, required=True)
+    p_guard.add_argument("--game", required=True)
+    p_guard.add_argument("--version", type=int, required=True)
+    p_guard.add_argument("--candidate-sha256", required=True)
+    p_guard.add_argument("--live-manifest", type=Path, default=None)
+    p_guard.add_argument("--github-repo", default=None)
 
     return parser.parse_args(argv)
 
@@ -862,6 +1028,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 pending_candidate_out=args.pending_candidate_out,
                 verify_live_signature=not args.skip_live_signature,
                 r2_write=not args.local_only,
+            )
+            if args.result_json is not None:
+                atomic_write_json(args.result_json, res)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "select-live-manifest":
+            res = select_live_manifest(args.urls, args.output, status_json=args.status_json, require_all=args.require_all)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        if args.command == "guard-pending":
+            res = guard_pending_state(
+                storage_dir=args.storage_dir,
+                game=args.game,
+                version=args.version,
+                candidate_sha256=args.candidate_sha256,
+                live_manifest_path=args.live_manifest,
+                github_repo=args.github_repo,
+                github_token=os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"),
             )
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0

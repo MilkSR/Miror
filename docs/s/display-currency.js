@@ -17,13 +17,34 @@
       currencies.every(iso => !(iso in fx.rates) || validRate(fx.rates[iso]))
   }
 
+  // Deterministic 32-bit FNV-1a payload revision so same-day corrected prices always invalidate viewer equality.
+  function computeRevision(cards, generatedAt) {
+    let h = 0x811c9dc5
+    const ids = Object.keys(cards).sort()
+    for (let i = 0; i < ids.length; i++) {
+      const s = ids[i] + ':' + JSON.stringify(cards[ids[i]]) + ';'
+      for (let j = 0; j < s.length; j++) {
+        h ^= s.charCodeAt(j)
+        h = Math.imul(h, 0x01000193)
+      }
+    }
+    const hex = (h >>> 0).toString(16).padStart(8, '0')
+    return (typeof generatedAt === 'string' && generatedAt ? generatedAt + '|' : '') + ids.length + '|' + hex
+  }
+
   // Keep the viewer's validated Pokémon rows, per-game dates and FX together in Cache Storage.
   // The 0.17 feed stays untouched. A legacy response cannot erase previously accepted rates.
   function viewerSnapshot(data, previous) {
     if (!data) return null
     const prior = previous?.fx
     const fx = validRates(data.fx) && (!validRates(prior) || data.fx.updated >= prior.updated) ? data.fx : prior
-    if (data.schemaVersion === 1) return {...data, fx}
+    const generatedAt = typeof data.generatedAt === 'string' && data.generatedAt ? data.generatedAt : undefined
+    if (data.schemaVersion === 1) {
+      const out = {...data, fx}
+      if (generatedAt !== undefined) out.generatedAt = generatedAt
+      if (out.cards && !Array.isArray(out.cards)) out.revision = computeRevision(out.cards, generatedAt)
+      return out
+    }
     const single = data.schemaVersion === 3 && data.game === 'pokemon'
     const game = single ? {updated: data.updated, cards: data.coverage?.cards}
       : data.schemaVersion === 2 && data.games?.pokemon
@@ -39,8 +60,10 @@
       cards[id] = prices
     }
     if (Object.keys(cards).length !== game.cards) return null
-    return {schemaVersion: 1, contentVersion, sources: data.sources,
-      updated: game.updated, cards, fx}
+    const out = {schemaVersion: 1, contentVersion, sources: data.sources,
+      updated: game.updated, cards, fx, revision: computeRevision(cards, generatedAt)}
+    if (generatedAt !== undefined) out.generatedAt = generatedAt
+    return out
   }
 
   const formatters = new Map()

@@ -4,6 +4,7 @@ import argparse
 import json
 import shutil
 import sys
+import tarfile
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -14,6 +15,17 @@ for _scripts_dir in (
     if _scripts_dir.is_dir():
         sys.path.insert(0, str(_scripts_dir))
 import sync_web_catalog as catalog
+
+
+def unpack(bundle, dest):
+    """Extract untrusted candidates into a fresh directory, without links or special files."""
+    if dest.exists() and any(dest.iterdir()):
+        raise ValueError("Candidate extraction requires an empty directory")
+    with tarfile.open(bundle, "r:gz") as archive:
+        for item in archive:
+            if not (item.isfile() or item.isdir()) or ".." in Path(item.name).parts or Path(item.name).is_absolute():
+                raise ValueError(f"Unsafe candidate member: {item.name!r}")
+            archive.extract(item, dest, filter="data")
 
 
 def baseline(manifest_path, dest, game, version):
@@ -76,6 +88,9 @@ def verify(candidate, baseline_dir, game, version, verdict, digest):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "unpack":
+        unpack(Path(sys.argv[2]), Path(sys.argv[3]))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("baseline", "stage", "verify"))
     parser.add_argument("game", choices=("pokemon", "mtg"))

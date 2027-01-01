@@ -1060,6 +1060,7 @@ def ingest_mtg_catalog(
                             meld_results[str(card["id"])] = card
             raw_by_set[sc].extend(live_cards)
 
+    complete_sets = raw_by_set.copy()
     if readiness is not None:
         rules = {item["set_id"]: item for item in readiness["ready_sets"]}
         if readiness["game"] != "mtg" or set(rules) != wanted_sets or set(raw_by_set) != wanted_sets:
@@ -1096,9 +1097,10 @@ def ingest_mtg_catalog(
 
     for set_code in sorted(raw_by_set):
         raw_cards = raw_by_set[set_code]
-        printed_total = compute_set_printed_total(set_code, raw_cards, sets_meta)
+        set_meta = sets_meta.get(set_code) or {}
+        has_fixed_printed_size = bool(int(set_meta.get("printed_size") or 0) > 0)
         set_name = str(
-            (sets_meta.get(set_code) or {}).get("name")
+            set_meta.get("name")
             or raw_cards[0].get("set_name")
             or set_code.upper()
         ).strip()
@@ -1126,6 +1128,13 @@ def ingest_mtg_catalog(
                     if isinstance(item, dict) and item.get("id"):
                         previous_list.append(item)
                         existing_by_id[str(item["id"])] = item
+
+        # Include the whole set before readiness selection, plus any retained historical rows.
+        # Preserve the normal exclusion of tokens, emblems and art cards from playable totals.
+        all_cards = dict(existing_by_id)
+        for rc in complete_sets[set_code]:
+            all_cards[canonical_mtg_card_id(set_code, rc["collector_number"])] = rc
+        printed_total = compute_set_printed_total(set_code, list(all_cards.values()), sets_meta)
 
         pulled_records: list[dict[str, Any]] = []
         for raw in raw_cards:
@@ -1166,6 +1175,10 @@ def ingest_mtg_catalog(
             accept_scalar_corrections=not offline,
         )
         ordered_cards.sort(key=lambda item: str(item["id"]))
+        if not has_fixed_printed_size:
+            for item in ordered_cards:
+                if isinstance(item.get("set"), dict):
+                    item["set"]["printedTotal"] = printed_total
 
         pulled_ids = {rec["id"] for rec in pulled_records}
         is_open_ended_pull = bool(

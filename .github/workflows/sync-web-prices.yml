@@ -103,7 +103,7 @@ jobs:
           echo "dir=$state" >> "$GITHUB_OUTPUT"
           ls -la "$state" "$state/history"
 
-      - name: Lightweight upstream preflight (<1 KB per source)
+      - name: Check upstream timestamps and verify unchanged CDN payloads
         id: preflight
         env:
           STATE: ${{ steps.state.outputs.dir }}
@@ -119,6 +119,7 @@ jobs:
           for pair in "previous-prices:prices.json" "previous-prices-v2:prices-v2.json" "packs-manifest:packs-manifest.json"; do
             if [[ -f "$STATE/${pair#*:}" ]]; then args+=("--${pair%%:*}" "$STATE/${pair#*:}"); fi
           done
+          if [[ -d "$STATE/prices" ]]; then args+=(--previous-per-game-dir "$STATE/prices"); fi
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
           if [[ "$REFETCH_USD" == true ]]; then args+=(--refetch-usd); fi
           if [[ "$REBUILD" == true || "$GITHUB_EVENT_NAME" == push ]]; then args+=(--rebuild); fi
@@ -190,6 +191,7 @@ jobs:
           for pair in "previous-prices:prices.json" "previous-prices-v2:prices-v2.json" "packs-manifest:packs-manifest.json"; do
             if [[ -f "$STATE/${pair#*:}" ]]; then args+=("--${pair%%:*}" "$STATE/${pair#*:}"); fi
           done
+          if [[ -d "$STATE/prices" ]]; then args+=(--previous-per-game-dir "$STATE/prices"); fi
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
           if [[ "$REFETCH_USD" == true ]]; then args+=(--refetch-usd); fi
           if [[ "$REBUILD" == true || "$GITHUB_EVENT_NAME" == push ]]; then args+=(--rebuild); fi
@@ -219,8 +221,8 @@ jobs:
         id: r2_repair
         if: steps.preflight.outputs.changed != 'true' && steps.preflight.outputs.r2_repair == 'true'
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
@@ -265,7 +267,7 @@ jobs:
           done
           if [[ -f "$STATE/prices-v2.json" ]]; then
             python3 -B .github/scripts/sync_web_prices.py \
-              --expect-v2 "$STATE/prices-v2.json" \
+              --expect-v2 "$STATE/prices-v2.json" --expect-per-game-dir "$STATE/prices" \
               --verify-published "$R2_PUBLIC_BASE_URL/prices/prices-v2.json?repair=$GITHUB_RUN_ID"
           fi
 
@@ -274,8 +276,8 @@ jobs:
         if: steps.build.outputs.folder != ''
         continue-on-error: true
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
@@ -391,7 +393,11 @@ jobs:
           if [[ "$R2_OK" == success ]]; then
             urls+=(--verify-published "$R2_PUBLIC_BASE_URL/prices/prices-v2.json?v=$SHA")
           fi
-          python3 -B .github/scripts/sync_web_prices.py --expect-v2 "$FOLDER/prices-v2.json" "${urls[@]}"
+          per_game_args=()
+          if [[ -d "$FOLDER/prices" ]]; then
+            per_game_args+=(--expect-per-game-dir "$FOLDER/prices")
+          fi
+          python3 -B .github/scripts/sync_web_prices.py --expect-v2 "$FOLDER/prices-v2.json" "${per_game_args[@]}" "${urls[@]}"
 
       - name: Report R2 failure after publishing the GitHub fallback
         if: steps.r2.outcome == 'failure'

@@ -899,6 +899,7 @@
       return false
     }
     if (a.fx?.updated !== b.fx?.updated) return false
+    if (a.generatedAt !== b.generatedAt || a.revision !== b.revision) return false
     if (a.sources && b.sources) {
       return a.sources.tcgcsvUpdated === b.sources.tcgcsvUpdated &&
         a.sources.cardmarketCreatedAt === b.sources.cardmarketCreatedAt &&

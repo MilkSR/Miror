@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: auto-content-packs-${{ inputs.game || 'all' }}
+  group: auto-content-packs
   cancel-in-progress: false
 
 env:
@@ -34,17 +34,19 @@ env:
 
 jobs:
   # Job 1: Unprivileged acquisition and unsigned release staging.
-  # Never receives MIROR_SIGNING_PRIVATE_KEY_PEM, MIROR_SIGNING_KEY_ID, or publish credentials.
+  # Only read access to state. The artifact passphrase grants no service permissions.
   acquire-and-stage:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      issues: read
     outputs:
       has_candidate: ${{ steps.stage.outputs.has_candidate }}
       candidate_game: ${{ steps.stage.outputs.candidate_game }}
       candidate_sha256: ${{ steps.digest.outputs.candidate_sha256 }}
       baseline_version: ${{ steps.stage.outputs.baseline_version }}
       next_version: ${{ steps.stage.outputs.next_version }}
+      reconciled_games: ${{ steps.restore.outputs.reconciled_games }}
     steps:
       - name: Checkout builder repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -57,10 +59,11 @@ jobs:
       - name: Install dependencies
         run: "python -m pip install --require-hashes --only-binary=:all: -r scripts/ContentUpdate/ci_workflows/requirements-litert.lock"
 
-      - name: Restore private builder state for all target games (read-only; reconcile locally if live is ahead)
+      - name: Restore private builder state for all target games (read-only; isolate per-game failures)
+        id: restore
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_READ_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_READ_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_READ_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_READ_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
@@ -69,82 +72,111 @@ jobs:
           FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
         run: |
           set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?Missing BUILDER_STATE_READ_KEY_ID}"
+          : "${AWS_SECRET_ACCESS_KEY:?Missing BUILDER_STATE_READ_SECRET}"
           mkdir -p /tmp/builder-state /tmp/staging/state /tmp/models/v3-e38
-          curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json || \
-            curl -fsSL "$FALLBACK_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json || true
+          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest \
+            --url "$LIVE_PACKS_MANIFEST_URL" \
+            --url "$FALLBACK_PACKS_MANIFEST_URL" \
+            --output /tmp/live-packs-manifest.json \
+            --status-json /tmp/live-packs-status.json || true
           TARGET="$GAME_INPUT"
           [[ "$TARGET" =~ ^(all|pokemon|mtg)$ ]]
           GAMES="pokemon mtg"
           if [ "$TARGET" != "all" ]; then
             GAMES="$TARGET"
           fi
+          RESTORE_OK=""
+          RECONCILED_GAMES=""
           for g in $GAMES; do
-            mkdir -p "/tmp/builder-state/${g}" "/tmp/staging/state/${g}"
-            aws s3 sync "s3://${BUILDER_STATE_BUCKET}/builder-state/${g}/" "/tmp/builder-state/${g}/" \
-              --endpoint-url "${R2_ENDPOINT_URL}"
-            if [ -f /tmp/live-packs-manifest.json ]; then
-              python scripts/ContentUpdate/manage_builder_state.py reconcile \
+            set +e
+            (
+              set -euo pipefail
+              mkdir -p "/tmp/builder-state/${g}" "/tmp/staging/state/${g}"
+              aws s3 sync "s3://${BUILDER_STATE_BUCKET}/builder-state/${g}/" "/tmp/builder-state/${g}/" \
+                --endpoint-url "${R2_ENDPOINT_URL}"
+              if [ -f /tmp/live-packs-manifest.json ]; then
+                python scripts/ContentUpdate/manage_builder_state.py reconcile \
+                  --storage-dir /tmp/builder-state \
+                  --game "$g" \
+                  --live-manifest /tmp/live-packs-manifest.json \
+                  --pending-candidate-out "/tmp/staging/reused_${g}.json" \
+                  --result-json "/tmp/staging/reconcile_${g}.json" \
+                  --local-only
+              fi
+              python scripts/ContentUpdate/manage_builder_state.py verify --require-anchors \
+                --storage-dir /tmp/builder-state \
+                --game "$g"
+              python scripts/ContentUpdate/manage_builder_state.py extract \
                 --storage-dir /tmp/builder-state \
                 --game "$g" \
-                --live-manifest /tmp/live-packs-manifest.json \
-                --pending-candidate-out "/tmp/staging/reused_${g}.json" \
-                --local-only
+                --dest-dir "/tmp/staging/state/${g}"
+            )
+            RC=$?
+            set -e
+            if [ "$RC" -eq 0 ]; then
+              RESTORE_OK="$RESTORE_OK $g"
+              if [ -f "/tmp/staging/reconcile_${g}.json" ]; then
+                REC_ACTION="$(python -c "import json; print(json.load(open('/tmp/staging/reconcile_${g}.json')).get('action',''))")"
+                if [ "$REC_ACTION" = "reconciled" ]; then
+                  RECONCILED_GAMES="$RECONCILED_GAMES $g"
+                fi
+              fi
+            else
+              echo "::warning title=Restore failed for ${g}::rc=${RC}; continuing with remaining games"
             fi
-            python scripts/ContentUpdate/manage_builder_state.py verify --require-anchors \
-              --storage-dir /tmp/builder-state \
-              --game "$g"
-            python scripts/ContentUpdate/manage_builder_state.py extract \
-              --storage-dir /tmp/builder-state \
-              --game "$g" \
-              --dest-dir "/tmp/staging/state/${g}"
           done
+          if [ -z "$(echo "$RESTORE_OK" | xargs)" ]; then
+            echo "::error title=All builder-state restores failed::No target game could be restored"
+            exit 1
+          fi
           aws s3 sync "s3://${BUILDER_STATE_BUCKET}/models/v3-e38/" "/tmp/models/v3-e38/" \
             --endpoint-url "${R2_ENDPOINT_URL}"
+          echo "restore_ok_games=$(echo "$RESTORE_OK" | xargs)" >> "$GITHUB_OUTPUT"
+          echo "reconciled_games=$(echo "$RECONCILED_GAMES" | xargs)" >> "$GITHUB_OUTPUT"
 
-      - name: Detect upstream full-set updates across all target games
+      - name: Detect upstream full-set updates across all restored games (isolated per game)
         id: detect
+        env:
+          RESTORE_OK_GAMES: ${{ steps.restore.outputs.restore_ok_games }}
         run: |
           set -euo pipefail
-          TARGET="$GAME_INPUT"
-          [[ "$TARGET" =~ ^(all|pokemon|mtg)$ ]]
-          GAMES="pokemon mtg"
-          if [ "$TARGET" != "all" ]; then
-            GAMES="$TARGET"
-          fi
           ELIGIBLE_GAMES=""
-          for g in $GAMES; do
+          DETECTED_ANY=false
+          for g in $RESTORE_OK_GAMES; do
             if [ -f "/tmp/staging/reused_${g}.json" ]; then
               echo "### Pending Candidate Recovery: \`${g}\`" >> "$GITHUB_STEP_SUMMARY"
-              ELIGIBLE_GAMES="$ELIGIBLE_GAMES $g"
-              continue
             fi
-            REG_PATH="scripts/ContentUpdate/data/pack_identity_registry.json"
-            if [ -f "/tmp/staging/state/${g}/pack_identity_registry.json" ]; then
-              REG_PATH="/tmp/staging/state/${g}/pack_identity_registry.json"
-            fi
-            EXTRA_ARGS=""
-            if [ -d "/tmp/staging/state/${g}/_cache" ]; then
-              EXTRA_ARGS="$EXTRA_ARGS --cache-dir /tmp/staging/state/${g}/_cache"
-            fi
-            if [ -f "/tmp/staging/state/${g}/pending_backlog.json" ]; then
-              EXTRA_ARGS="$EXTRA_ARGS --pending-backlog /tmp/staging/state/${g}/pending_backlog.json"
-            fi
-            if [ -f "/tmp/builder-state/${g}/latest.json" ]; then
-              LAST_PUB="$(python -c "import json; d=json.load(open('/tmp/builder-state/${g}/latest.json')); print(str(d.get('updatedAt',''))[:10])")"
-              if [ -n "$LAST_PUB" ]; then
-                EXTRA_ARGS="$EXTRA_ARGS --last-publish-date $LAST_PUB"
+            set +e
+            (
+              set -euo pipefail
+              REG_PATH="scripts/ContentUpdate/data/pack_identity_registry.json"
+              if [ -f "/tmp/staging/state/${g}/pack_identity_registry.json" ]; then
+                REG_PATH="/tmp/staging/state/${g}/pack_identity_registry.json"
               fi
-            fi
-            if [ "$g" = "mtg" ]; then
-              EXTRA_ARGS="$EXTRA_ARGS --scryfall-bulk-cache /tmp/scryfall_default_cards.json.gz --scryfall-sets-cache /tmp/scryfall_sets.json"
-            fi
-            python scripts/ContentUpdate/detect_upstream_updates.py \
-              --game "$g" \
-              --registry "$REG_PATH" \
-              $EXTRA_ARGS \
-              --output "/tmp/staging/detect_${g}.json"
-            READY_COUNT="$(python -c "import json; d=json.load(open('/tmp/staging/detect_${g}.json')); print(len(d.get('ready_sets', [])))")"
-            python -c "
+              EXTRA_ARGS=""
+              if [ -d "/tmp/staging/state/${g}/_cache" ]; then
+                EXTRA_ARGS="$EXTRA_ARGS --cache-dir /tmp/staging/state/${g}/_cache"
+              fi
+              if [ -f "/tmp/staging/state/${g}/pending_backlog.json" ]; then
+                EXTRA_ARGS="$EXTRA_ARGS --pending-backlog /tmp/staging/state/${g}/pending_backlog.json"
+              fi
+              if [ -f "/tmp/builder-state/${g}/latest.json" ]; then
+                LAST_PUB="$(python -c "import json; d=json.load(open('/tmp/builder-state/${g}/latest.json')); print(str(d.get('updatedAt',''))[:10])")"
+                if [ -n "$LAST_PUB" ]; then
+                  EXTRA_ARGS="$EXTRA_ARGS --last-publish-date $LAST_PUB"
+                fi
+              fi
+              if [ "$g" = "mtg" ]; then
+                EXTRA_ARGS="$EXTRA_ARGS --scryfall-bulk-cache /tmp/scryfall_default_cards.json.gz --scryfall-sets-cache /tmp/scryfall_sets.json"
+              fi
+              python scripts/ContentUpdate/detect_upstream_updates.py \
+                --game "$g" \
+                --registry "$REG_PATH" \
+                --write-backlog "/tmp/staging/backlog_${g}.json" \
+                $EXTRA_ARGS \
+                --output "/tmp/staging/detect_${g}.json"
+              python -c "
           import json
           d = json.load(open('/tmp/staging/detect_${g}.json'))
           lines = ['### Upstream Detection: \`${g}\`', '', f\"- Ready: **{len(d.get('ready_sets', []))}** | Deferred: **{len(d.get('deferred_sets', []))}** | Amber: **{len(d.get('amber_reasons', []))}**\"]
@@ -156,22 +188,46 @@ jobs:
               lines.append(f\"  - DEFERRED \`{s.get('set_id', s.get('remote_set_id','?'))}\`: {s.get('reason','')}\")
           print('\n'.join(lines) + '\n')
           " >> "$GITHUB_STEP_SUMMARY"
-            if [ "$READY_COUNT" -gt 0 ]; then
+            )
+            DETECT_RC=$?
+            set -e
+            READY_COUNT=0
+            if [ "$DETECT_RC" -eq 0 ] && [ -f "/tmp/staging/detect_${g}.json" ]; then
+              DETECTED_ANY=true
+              READY_COUNT="$(python -c "import json; d=json.load(open('/tmp/staging/detect_${g}.json')); print(len(d.get('ready_sets', [])))")"
+            else
+              echo "::warning title=Detection failed for ${g}::rc=${DETECT_RC}; continuing with remaining games"
+              # Without a fresh report only an intact pending bundle can proceed.
+              receipt="/tmp/staging/reused_${g}.json"
+              if [ ! -f "$receipt" ]; then continue; fi
+              if ! python - "$receipt" <<'PY'
+          import hashlib, json, sys
+          with open(sys.argv[1]) as source:
+              receipt = json.load(source)
+          with open(receipt["localBundle"], "rb") as bundle:
+              digest = hashlib.file_digest(bundle, "sha256").hexdigest()
+          sys.exit(digest != receipt["candidateSha256"])
+          PY
+              then
+                echo "::warning title=Pending recovery unavailable for ${g}::No verified bundle to reuse"
+                continue
+              fi
+            fi
+            if [ -f "/tmp/staging/reused_${g}.json" ] || [ "$READY_COUNT" -gt 0 ]; then
               ELIGIBLE_GAMES="$ELIGIBLE_GAMES $g"
             fi
           done
+          if [ "$DETECTED_ANY" = false ] && [ -z "$ELIGIBLE_GAMES" ]; then
+            echo "::error title=All upstream detections failed::No restored game returned a report or a verified pending bundle"
+            exit 1
+          fi
           echo "eligible_games=$(echo "$ELIGIBLE_GAMES" | xargs)" >> "$GITHUB_OUTPUT"
 
-      - name: Pull ready sets, verify live baseline, and build unsigned stage (with per-game fault isolation)
+      - name: Pull ready sets, verify live baseline, and build unsigned stage (zero R2 write creds)
         id: stage
         if: steps.detect.outputs.eligible_games != ''
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_CANDIDATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_CANDIDATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
-          BUILDER_CANDIDATE_BUCKET: ${{ vars.BUILDER_CANDIDATE_BUCKET || vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
           FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
           ELIGIBLE_GAMES: ${{ steps.detect.outputs.eligible_games }}
@@ -183,28 +239,33 @@ jobs:
           NEXT_VER="1"
           REUSED_BUNDLE="false"
           FAILED_GAMES=""
+          STASHED_GAMES=""
 
+          mkdir -p /tmp/stashed-candidates
           for GAME in $ELIGIBLE_GAMES; do
-            BASE_VER="$(python -c "import json; print(int(json.load(open('/tmp/builder-state/${GAME}/latest.json'))['version']))")"
-            NEXT_VER="$((BASE_VER + 1))"
+            G_BASE_VER="$(python -c "import json; print(int(json.load(open('/tmp/builder-state/${GAME}/latest.json'))['version']))")"
+            G_NEXT_VER="$((G_BASE_VER + 1))"
 
             if [ -f "/tmp/staging/reused_${GAME}.json" ]; then
-              REUSED_KEY="$(python -c "import json; print(json.load(open('/tmp/staging/reused_${GAME}.json'))['candidateBundleKey'])")"
               REUSED_SHA="$(python -c "import json; print(json.load(open('/tmp/staging/reused_${GAME}.json'))['candidateSha256'])")"
-              if aws s3 cp "s3://${BUILDER_CANDIDATE_BUCKET}/${REUSED_KEY}" /tmp/candidate-bundle.tar.gz --endpoint-url "${R2_ENDPOINT_URL}" && \
-                 [ "$(sha256sum /tmp/candidate-bundle.tar.gz | awk '{print $1}')" = "$REUSED_SHA" ]; then
-                echo "$REUSED_SHA" > /tmp/candidate-bundle.tar.gz.sha256
-                HAS_CANDIDATE="true"
-                CANDIDATE_GAME="$GAME"
-                REUSED_BUNDLE="true"
-                echo "Reusing verified pending candidate bundle ${REUSED_KEY} (${REUSED_SHA})"
-                break
+              LOCAL_PENDING_BUNDLE="$(python -c "import json; print(json.load(open('/tmp/staging/reused_${GAME}.json'))['localBundle'])")"
+              if [ -f "$LOCAL_PENDING_BUNDLE" ] && \
+                 [ "$(sha256sum "$LOCAL_PENDING_BUNDLE" | awk '{print $1}')" = "$REUSED_SHA" ]; then
+                cp -a "$LOCAL_PENDING_BUNDLE" "/tmp/stashed-candidates/${GAME}.tar.gz"
+                echo "${GAME}:${G_BASE_VER}:${G_NEXT_VER}:${REUSED_SHA}:true" >> /tmp/stashed-candidates/list.txt
+                STASHED_GAMES="$STASHED_GAMES $GAME"
+                continue
               fi
-              echo "::warning title=Pending candidate unavailable::Could not reuse ${REUSED_KEY}; falling back to fresh detection"
+              echo "::warning title=Pending candidate unavailable::Could not reuse ${LOCAL_PENDING_BUNDLE}; falling back to fresh detection"
             fi
 
             if [ ! -f "/tmp/staging/detect_${GAME}.json" ]; then
-              FAILED_GAMES="$FAILED_GAMES $GAME"
+              echo "::warning title=No detection report for ${GAME}::Skipping"
+              continue
+            fi
+            READY_COUNT="$(python -c "import json; d=json.load(open('/tmp/staging/detect_${GAME}.json')); print(len(d.get('ready_sets', [])))")"
+            if [ "$READY_COUNT" -le 0 ]; then
+              echo "No ready sets for ${GAME} after fallback; skipping."
               continue
             fi
 
@@ -222,10 +283,11 @@ jobs:
                 cp -a "/tmp/staging/state/${GAME}/_cache/." "$DATA_ROOT/_cache/"
               fi
 
-              # Download live packs-manifest.json and assert baseline version matches private builder state
-              curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json || \
-                curl -fsSL "$FALLBACK_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json
-              python scripts/ContentUpdate/ci_candidate.py baseline "$GAME" "$BASE_VER" \
+              python scripts/ContentUpdate/manage_builder_state.py select-live-manifest \
+                --url "$LIVE_PACKS_MANIFEST_URL" \
+                --url "$FALLBACK_PACKS_MANIFEST_URL" \
+                --output /tmp/live-packs-manifest.json
+              python scripts/ContentUpdate/ci_candidate.py baseline "$GAME" "$G_BASE_VER" \
                 /tmp/live-packs-manifest.json "/tmp/baseline/$GAME"
 
               READY_SET_IDS="$(python -c "import json; d=json.load(open('/tmp/staging/detect_${GAME}.json')); print(' '.join(s['set_id'] for s in d.get('ready_sets', [])))")"
@@ -281,8 +343,8 @@ jobs:
                   $SKIP_ARGS || echo "::warning::Catalog enrichment skipped due to transient error"
 
                 FEATS_ARG=""
-                if [ -f "/tmp/builder-state/pokemon/artwork-feats-v${BASE_VER}.npz" ]; then
-                  FEATS_ARG="--artwork-feature-cache /tmp/builder-state/pokemon/artwork-feats-v${BASE_VER}.npz"
+                if [ -f "/tmp/builder-state/pokemon/artwork-feats-v${G_BASE_VER}.npz" ]; then
+                  FEATS_ARG="--artwork-feature-cache /tmp/builder-state/pokemon/artwork-feats-v${G_BASE_VER}.npz"
                 fi
                 python scripts/ContentUpdate/update_content.py \
                   --unsigned-stage \
@@ -292,13 +354,13 @@ jobs:
                   --baseline-dir "/tmp/baseline/pokemon" \
                   --data-root "$DATA_ROOT" \
                   --output-root "$BUILD_OUT" \
-                  --content-version "$NEXT_VER" \
+                  --content-version "$G_NEXT_VER" \
                   --model /tmp/models/v3-e38/miror_embedding_v3_float16.tflite \
                   --export-report /tmp/models/v3-e38/printlens_v2_export_report.json \
                   --append-headless \
                   --anchor-manifest /tmp/builder-state/pokemon/anchor_manifest.json \
                   --pack-identity-registry /tmp/work-registry.json \
-                  --write-artwork-feature-cache "${CANDIDATE_OUT}/state_update/artwork-feats-v${NEXT_VER}.npz" \
+                  --write-artwork-feature-cache "${CANDIDATE_OUT}/state_update/artwork-feats-v${G_NEXT_VER}.npz" \
                   $FEATS_ARG \
                   $LOCAL_SET_ARGS
                 cp -a /tmp/work-registry.json "${CANDIDATE_OUT}/state_update/pack_identity_registry.json"
@@ -340,7 +402,7 @@ jobs:
                   --baseline-dir "/tmp/baseline/mtg" \
                   --data-root "$DATA_ROOT" \
                   --output-root "$BUILD_OUT" \
-                  --content-version "$NEXT_VER" \
+                  --content-version "$G_NEXT_VER" \
                   --model /tmp/models/v3-e38/miror_embedding_v3_float16.tflite \
                   --export-report /tmp/models/v3-e38/printlens_v2_export_report.json \
                   --append-headless \
@@ -351,72 +413,111 @@ jobs:
                 fi
               fi
 
-              # Assemble isolated candidate bundle (TFLite models remain outside /tmp/candidate-out)
-              python scripts/ContentUpdate/ci_candidate.py stage "$GAME" "$BASE_VER" "$BUILD_OUT" "$CANDIDATE_OUT" \
+              python scripts/ContentUpdate/ci_candidate.py stage "$GAME" "$G_BASE_VER" "$BUILD_OUT" "$CANDIDATE_OUT" \
                 --detection "/tmp/staging/detect_${GAME}.json"
               cp -a "${DATA_ROOT}/_cache" "${CANDIDATE_OUT}/state_update/_cache"
+              if [ -f "/tmp/staging/backlog_${GAME}.json" ]; then
+                cp -a "/tmp/staging/backlog_${GAME}.json" "${CANDIDATE_OUT}/state_update/pending_backlog.json"
+              fi
             )
             BUILD_RC=$?
             set -e
-            if [ "$BUILD_RC" -eq 0 ]; then
+            if [ "$BUILD_RC" -ne 0 ]; then
+              echo "::warning title=Candidate build failed for ${GAME}::rc=${BUILD_RC}; continuing to remaining eligible games"
+              FAILED_GAMES="$FAILED_GAMES $GAME"
+              rm -rf /tmp/build-out /tmp/candidate-out
+              continue
+            fi
+
+            # Pre-classify locally only to prevent a stuck AMBER/RED sibling from starving a GREEN game.
+            # Job 2 still independently re-verifies the chosen candidate from scratch.
+            tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+              -C /tmp/candidate-out -czf "/tmp/stashed-candidates/${GAME}.tar.gz" .
+            CAND_SHA="$(sha256sum "/tmp/stashed-candidates/${GAME}.tar.gz" | awk '{print $1}')"
+            set +e
+            python scripts/ContentUpdate/ci_candidate.py verify "$GAME" "$G_BASE_VER" \
+              /tmp/candidate-out "/tmp/baseline/$GAME" --digest "$CAND_SHA" \
+              --verdict-json "/tmp/stashed-candidates/${GAME}-verdict.json"
+            set -e
+            PRE_CLASS="RED"
+            if [ -f "/tmp/stashed-candidates/${GAME}-verdict.json" ]; then
+              PRE_CLASS="$(python -c "import json; print(str(json.load(open('/tmp/stashed-candidates/${GAME}-verdict.json')).get('verdict','RED')).upper())")"
+            fi
+            if [ "$PRE_CLASS" = "GREEN" ]; then
+              cp -a "/tmp/stashed-candidates/${GAME}.tar.gz" /tmp/candidate-bundle.tar.gz
               HAS_CANDIDATE="true"
               CANDIDATE_GAME="$GAME"
+              BASE_VER="$G_BASE_VER"
+              NEXT_VER="$G_NEXT_VER"
               break
             fi
-            echo "::warning title=Candidate build failed for ${GAME}::rc=${BUILD_RC}; continuing to remaining eligible games"
-            FAILED_GAMES="$FAILED_GAMES $GAME"
+            echo "::notice title=Deferring ${PRE_CLASS} candidate ${GAME}-v${G_NEXT_VER}::Checking remaining eligible games before selecting"
+            echo "${GAME}:${G_BASE_VER}:${G_NEXT_VER}:${CAND_SHA}:false" >> /tmp/stashed-candidates/list.txt
+            STASHED_GAMES="$STASHED_GAMES $GAME"
             rm -rf /tmp/build-out /tmp/candidate-out
           done
+
+          if [ "$HAS_CANDIDATE" != "true" ] && [ -f /tmp/stashed-candidates/list.txt ]; then
+            while IFS=: read -r SG SB SN SS REUSED; do
+              [ -z "$SG" ] && continue
+              EXISTING_ISSUES="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "${SG}-v${SN} in:title" --json title --jq 'length' 2>/dev/null || echo 0)"
+              if [ "${EXISTING_ISSUES:-0}" -eq 0 ]; then
+                cp -a "/tmp/stashed-candidates/${SG}.tar.gz" /tmp/candidate-bundle.tar.gz
+                HAS_CANDIDATE="true"
+                CANDIDATE_GAME="$SG"
+                BASE_VER="$SB"
+                NEXT_VER="$SN"
+                REUSED_BUNDLE="$REUSED"
+                break
+              fi
+            done < /tmp/stashed-candidates/list.txt
+          fi
 
           echo "has_candidate=$HAS_CANDIDATE" >> "$GITHUB_OUTPUT"
           echo "candidate_game=$CANDIDATE_GAME" >> "$GITHUB_OUTPUT"
           echo "baseline_version=$BASE_VER" >> "$GITHUB_OUTPUT"
           echo "next_version=$NEXT_VER" >> "$GITHUB_OUTPUT"
           echo "reused_bundle=$REUSED_BUNDLE" >> "$GITHUB_OUTPUT"
-          if [ "$HAS_CANDIDATE" = "false" ] && [ -n "$FAILED_GAMES" ]; then
+          if [ "$HAS_CANDIDATE" = "false" ] && [ -n "$FAILED_GAMES" ] && [ -z "$STASHED_GAMES" ]; then
             echo "::error title=All eligible candidate builds failed::Failed games:${FAILED_GAMES}"
             exit 1
           fi
 
-      - name: Compute immutable candidate digest and upload to private R2
+      - name: Compute immutable candidate digest
         id: digest
-        if: steps.stage.outputs.has_candidate == 'true'
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_CANDIDATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_CANDIDATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
-          BUILDER_CANDIDATE_BUCKET: ${{ vars.BUILDER_CANDIDATE_BUCKET || vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
+          ARTIFACT_KEY: ${{ secrets.BUILDER_ARTIFACT_PASSPHRASE }}
+        if: steps.stage.outputs.has_candidate == 'true'
         run: |
           set -euo pipefail
-          GAME="${{ steps.stage.outputs.candidate_game }}"
-          if [ "${{ steps.stage.outputs.reused_bundle }}" != "true" ]; then
-            tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
-              -C /tmp/candidate-out -czf /tmp/candidate-bundle.tar.gz .
-          fi
           SHA="$(sha256sum /tmp/candidate-bundle.tar.gz | awk '{print $1}')"
-          echo "$SHA" > /tmp/candidate-bundle.tar.gz.sha256
-          aws s3 cp /tmp/candidate-bundle.tar.gz \
-            "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/candidate-bundle.tar.gz" \
-            --endpoint-url "${R2_ENDPOINT_URL}"
-          aws s3 cp /tmp/candidate-bundle.tar.gz.sha256 \
-            "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/candidate-bundle.tar.gz.sha256" \
-            --endpoint-url "${R2_ENDPOINT_URL}"
+          : "${ARTIFACT_KEY:?Missing BUILDER_ARTIFACT_PASSPHRASE}"
+          gpg --batch --pinentry-mode loopback --passphrase-fd 0 --cipher-algo AES256 \
+            --compress-algo none --symmetric --output /tmp/candidate-bundle.tar.gz.gpg \
+            /tmp/candidate-bundle.tar.gz <<< "$ARTIFACT_KEY"
           echo "candidate_sha256=$SHA" >> "$GITHUB_OUTPUT"
 
-  # Job 2: Independent verification and GREEN / AMBER / RED classification.
-  # Run verify_content_release.py independently. Detector flags can only add review requirements.
-  # Has NO signing key and NO CDN publish credentials.
-  verify-and-classify:
+      - name: Upload encrypted unsigned candidate as GitHub Actions artifact
+        if: steps.stage.outputs.has_candidate == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-bundle-${{ steps.stage.outputs.candidate_game }}
+          path: /tmp/candidate-bundle.tar.gz.gpg
+          retention-days: 30
+          if-no-files-found: error
+
+  # Job 1b: Persist private R2 reconciliation independently of any new verdict.
+  persist-reconciled-state:
     needs: acquire-and-stage
-    if: needs.acquire-and-stage.outputs.has_candidate == 'true'
+    if: >-
+      needs.acquire-and-stage.outputs.reconciled_games != '' &&
+      always() && !cancelled() &&
+      inputs.dry_run != true
     runs-on: ubuntu-latest
+    concurrency: content-pack-promotion
+    environment: production-content-signing
     permissions:
       contents: read
-    outputs:
-      classification: ${{ steps.verify.outputs.classification }}
-      candidate_sha256: ${{ steps.verify_digest.outputs.candidate_sha256 }}
     steps:
       - name: Checkout builder repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -429,102 +530,166 @@ jobs:
       - name: Install dependencies
         run: "python -m pip install --require-hashes --only-binary=:all: -r scripts/ContentUpdate/ci_workflows/requirements.lock"
 
-      - name: Download candidate bundle from private R2 and verify digest
-        id: verify_digest
+      - name: Reconcile private R2 state to already-published live manifest
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_READ_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_READ_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
-          BUILDER_CANDIDATE_BUCKET: ${{ vars.BUILDER_CANDIDATE_BUCKET || vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
+          BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
+          LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
+          FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
+          GAMES: ${{ needs.acquire-and-stage.outputs.reconciled_games }}
         run: |
           set -euo pipefail
-          GAME="${{ needs.acquire-and-stage.outputs.candidate_game }}"
-          mkdir -p /tmp/verify-in /tmp/verify-work
-          aws s3 cp "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/candidate-bundle.tar.gz" \
-            /tmp/verify-in/candidate-bundle.tar.gz \
-            --endpoint-url "${R2_ENDPOINT_URL}"
+          : "${AWS_ACCESS_KEY_ID:?Missing BUILDER_STATE_WRITE_KEY_ID}"
+          : "${AWS_SECRET_ACCESS_KEY:?Missing BUILDER_STATE_WRITE_SECRET}"
+          mkdir -p /tmp/builder-state
+          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest \
+            --url "$LIVE_PACKS_MANIFEST_URL" \
+            --url "$FALLBACK_PACKS_MANIFEST_URL" \
+            --output /tmp/live-packs-manifest.json
+          for g in $GAMES; do
+            [[ "$g" =~ ^(pokemon|mtg)$ ]]
+            mkdir -p "/tmp/builder-state/${g}"
+            aws s3 sync "s3://${BUILDER_STATE_BUCKET}/builder-state/${g}/" "/tmp/builder-state/${g}/" \
+              --endpoint-url "${R2_ENDPOINT_URL}"
+            python scripts/ContentUpdate/manage_builder_state.py reconcile \
+              --storage-dir /tmp/builder-state \
+              --game "$g" \
+              --live-manifest /tmp/live-packs-manifest.json \
+              --r2-bucket "$BUILDER_STATE_BUCKET" \
+              --result-json "/tmp/reconcile-${g}.json"
+          done
+
+  # Job 2: Independent verification and GREEN / AMBER / RED classification.
+  # Artifact decryption only. No R2 keys, signing keys or publish tokens.
+  verify-and-classify:
+    needs: acquire-and-stage
+    if: needs.acquire-and-stage.outputs.has_candidate == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      classification: ${{ steps.verify.outputs.classification }}
+      candidate_sha256: ${{ steps.verify_digest.outputs.candidate_sha256 }}
+    env:
+      GAME: ${{ needs.acquire-and-stage.outputs.candidate_game }}
+      BASE_VER: ${{ needs.acquire-and-stage.outputs.baseline_version }}
+      NEXT_VER: ${{ needs.acquire-and-stage.outputs.next_version }}
+      SHA: ${{ needs.acquire-and-stage.outputs.candidate_sha256 }}
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: "python -m pip install --require-hashes --only-binary=:all: -r scripts/ContentUpdate/ci_workflows/requirements.lock"
+
+      - name: Download candidate bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-bundle-${{ needs.acquire-and-stage.outputs.candidate_game }}
+          path: /tmp/verify-in
+
+      - name: Decrypt private candidate before checking its independent digest
+        env:
+          ARTIFACT_KEY: ${{ secrets.BUILDER_ARTIFACT_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          : "${ARTIFACT_KEY:?Missing BUILDER_ARTIFACT_PASSPHRASE}"
+          gpg --batch --pinentry-mode loopback --passphrase-fd 0 --decrypt \
+            --output /tmp/verify-in/candidate-bundle.tar.gz /tmp/verify-in/candidate-bundle.tar.gz.gpg <<< "$ARTIFACT_KEY"
+
+      - name: Verify candidate digest and unpack
+        id: verify_digest
+        env:
+          EXPECTED: ${{ needs.acquire-and-stage.outputs.candidate_sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/verify-work
           ACTUAL="$(sha256sum /tmp/verify-in/candidate-bundle.tar.gz | awk '{print $1}')"
-          EXPECTED="${{ needs.acquire-and-stage.outputs.candidate_sha256 }}"
           if [ "$ACTUAL" != "$EXPECTED" ]; then
             echo "DIGEST MISMATCH: expected=$EXPECTED actual=$ACTUAL" >&2
             exit 1
           fi
-          tar -xzf /tmp/verify-in/candidate-bundle.tar.gz -C /tmp/verify-work
+          python scripts/ContentUpdate/ci_candidate.py unpack /tmp/verify-in/candidate-bundle.tar.gz /tmp/verify-work
           echo "candidate_sha256=$ACTUAL" >> "$GITHUB_OUTPUT"
 
       - name: Freshly verify live baseline and run independent verify_content_release.py
         id: verify
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_CANDIDATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_CANDIDATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
-          BUILDER_CANDIDATE_BUCKET: ${{ vars.BUILDER_CANDIDATE_BUCKET || vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
           LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
           FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
         run: |
           set -euo pipefail
-          GAME="${{ needs.acquire-and-stage.outputs.candidate_game }}"
-          NEXT_VER="${{ needs.acquire-and-stage.outputs.next_version }}"
-          mkdir -p "/tmp/baseline/${GAME}"
-          curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json || \
-            curl -fsSL "$FALLBACK_PACKS_MANIFEST_URL" -o /tmp/live-packs-manifest.json
-          BASE_VER="${{ needs.acquire-and-stage.outputs.baseline_version }}"
+          [[ "$GAME" =~ ^(pokemon|mtg)$ && "$BASE_VER" =~ ^[1-9][0-9]*$ && "$NEXT_VER" =~ ^[1-9][0-9]*$ ]]
+          [[ "$NEXT_VER" -eq $((BASE_VER + 1)) && "$SHA" =~ ^[a-f0-9]{64}$ ]]
+          mkdir -p "/tmp/baseline/${GAME}" /tmp/verdict-out
+          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest \
+            --url "$LIVE_PACKS_MANIFEST_URL" \
+            --url "$FALLBACK_PACKS_MANIFEST_URL" \
+            --output /tmp/live-packs-manifest.json
           python scripts/ContentUpdate/ci_candidate.py baseline "$GAME" "$BASE_VER" \
             /tmp/live-packs-manifest.json "/tmp/baseline/$GAME"
           set +e
           python scripts/ContentUpdate/ci_candidate.py verify "$GAME" "$BASE_VER" \
             /tmp/verify-work "/tmp/baseline/$GAME" --digest "${{ steps.verify_digest.outputs.candidate_sha256 }}" \
-            --verdict-json /tmp/verdict.json
+            --verdict-json /tmp/verdict-out/verdict.json
           VERIFIER_RC=$?
           set -e
-          if [ "$VERIFIER_RC" -ne 0 ] && [ -f /tmp/verdict.json ]; then
-            python -c "import json,sys; sys.exit(json.load(open('/tmp/verdict.json'))['verdict'] != 'RED')"
+          if [ "$VERIFIER_RC" -ne 0 ] && [ -f /tmp/verdict-out/verdict.json ]; then
+            python -c "import json,sys; sys.exit(json.load(open('/tmp/verdict-out/verdict.json'))['verdict'] != 'RED')"
           fi
-          if [ ! -f /tmp/verdict.json ]; then
-            echo '{"verdict":"RED","reasons":["verify_content_release.py exited without verdict.json"]}' > /tmp/verdict.json
+          if [ ! -f /tmp/verdict-out/verdict.json ]; then
+            echo '{"verdict":"RED","reasons":["verify_content_release.py exited without verdict.json"]}' > /tmp/verdict-out/verdict.json
           fi
-          aws s3 cp /tmp/verdict.json \
-            "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/verdict.json" \
-            --endpoint-url "${R2_ENDPOINT_URL}"
           python scripts/ContentUpdate/build_release_changelog.py \
             --baseline-dir "/tmp/baseline/${GAME}" \
             --release-dir /tmp/verify-work/unsigned-release \
             --pack-id "$GAME" \
             --version "$NEXT_VER" \
-            --baseline-version "${{ needs.acquire-and-stage.outputs.baseline_version }}" \
-            --markdown-out /tmp/changelog.md \
-            --json-out /tmp/changelog.json || true
-          if [ -f /tmp/changelog.md ]; then
-            aws s3 cp /tmp/changelog.md \
-              "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/changelog.md" \
-              --endpoint-url "${R2_ENDPOINT_URL}"
-            aws s3 cp /tmp/changelog.json \
-              "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/changelog.json" \
-              --endpoint-url "${R2_ENDPOINT_URL}"
-          fi
-          CLASS="$(python -c "import json; print(str(json.load(open('/tmp/verdict.json')).get('verdict', 'RED')).upper())")"
+            --baseline-version "$BASE_VER" \
+            --markdown-out /tmp/verdict-out/changelog.md \
+            --json-out /tmp/verdict-out/changelog.json || true
+          CLASS="$(python -c "import json; print(str(json.load(open('/tmp/verdict-out/verdict.json')).get('verdict', 'RED')).upper())")"
           echo "classification=$CLASS" >> "$GITHUB_OUTPUT"
           {
             echo "### Verifier Verdict: \`${CLASS}\` (${GAME}-v${NEXT_VER}, rc=${VERIFIER_RC})"
             echo "- \`candidate_sha256\`: \`${{ steps.verify_digest.outputs.candidate_sha256 }}\`"
-            echo "- \`baseline_version\`: \`${{ needs.acquire-and-stage.outputs.baseline_version }}\`"
-            if [ -f /tmp/changelog.md ]; then
+            echo "- \`baseline_version\`: \`${BASE_VER}\`"
+            if [ -f /tmp/verdict-out/changelog.md ]; then
               echo ""
-              cat /tmp/changelog.md
+              cat /tmp/verdict-out/changelog.md
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$CLASS" = "RED" ]; then
-            exit 1
-          fi
+
+      - name: Upload verdict and changelog artifacts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-verdict-${{ needs.acquire-and-stage.outputs.candidate_game }}
+          path: /tmp/verdict-out/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Fail Job 2 on RED verdict
+        if: steps.verify.outputs.classification == 'RED'
+        run: exit 1
 
   # Job 3: Privileged signing and atomic multi-origin publish (GREEN only).
   sign-and-publish-green:
-    needs: [acquire-and-stage, verify-and-classify]
+    needs: [acquire-and-stage, verify-and-classify, persist-reconciled-state]
     if: >-
+      always() && !cancelled() &&
+      needs.acquire-and-stage.result == 'success' &&
+      needs.verify-and-classify.result == 'success' &&
+      (needs.persist-reconciled-state.result == 'success' || needs.persist-reconciled-state.result == 'skipped') &&
       needs.verify-and-classify.outputs.classification == 'GREEN' &&
       inputs.dry_run != true
     runs-on: ubuntu-latest
@@ -534,6 +699,7 @@ jobs:
       GAME: ${{ needs.acquire-and-stage.outputs.candidate_game }}
       BASE_VER: ${{ needs.acquire-and-stage.outputs.baseline_version }}
       NEXT_VER: ${{ needs.acquire-and-stage.outputs.next_version }}
+      EXPECTED: ${{ needs.verify-and-classify.outputs.candidate_sha256 }}
     permissions:
       contents: write
       actions: write
@@ -549,53 +715,84 @@ jobs:
       - name: Install dependencies
         run: "python -m pip install --require-hashes --only-binary=:all: -r scripts/ContentUpdate/ci_workflows/requirements.lock"
 
-      - name: Download candidate bundle from private R2 and verify digest
+      - name: Download candidate bundle artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: candidate-bundle-${{ needs.acquire-and-stage.outputs.candidate_game }}
+          path: /tmp/publish-in
+
+      - name: Decrypt private candidate before checking its independent digest
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_READ_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_READ_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          ARTIFACT_KEY: ${{ secrets.BUILDER_ARTIFACT_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          : "${ARTIFACT_KEY:?Missing BUILDER_ARTIFACT_PASSPHRASE}"
+          gpg --batch --pinentry-mode loopback --passphrase-fd 0 --decrypt \
+            --output /tmp/publish-in/candidate-bundle.tar.gz /tmp/publish-in/candidate-bundle.tar.gz.gpg <<< "$ARTIFACT_KEY"
+
+      - name: Verify candidate digest and restore private builder state
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_READ_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_READ_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
           BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
-          BUILDER_CANDIDATE_BUCKET: ${{ vars.BUILDER_CANDIDATE_BUCKET || vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
         run: |
           set -euo pipefail
-          GAME="${{ needs.acquire-and-stage.outputs.candidate_game }}"
-          mkdir -p /tmp/publish-in /tmp/publish-work /tmp/builder-state/"${GAME}"
-          aws s3 cp "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/candidate-bundle.tar.gz" \
-            /tmp/publish-in/candidate-bundle.tar.gz \
-            --endpoint-url "${R2_ENDPOINT_URL}"
+          : "${AWS_ACCESS_KEY_ID:?Missing BUILDER_STATE_READ_KEY_ID}"
+          : "${AWS_SECRET_ACCESS_KEY:?Missing BUILDER_STATE_READ_SECRET}"
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
           ACTUAL="$(sha256sum /tmp/publish-in/candidate-bundle.tar.gz | awk '{print $1}')"
-          EXPECTED="${{ needs.verify-and-classify.outputs.candidate_sha256 }}"
+          [[ "$GAME" =~ ^(pokemon|mtg)$ && "$BASE_VER" =~ ^[1-9][0-9]*$ && "$NEXT_VER" =~ ^[1-9][0-9]*$ ]]
+          [[ "$NEXT_VER" -eq $((BASE_VER + 1)) ]]
           test "$ACTUAL" = "$EXPECTED"
-          tar -xzf /tmp/publish-in/candidate-bundle.tar.gz -C /tmp/publish-work
+          mkdir -p /tmp/publish-work "/tmp/builder-state/${GAME}"
+          python scripts/ContentUpdate/ci_candidate.py unpack /tmp/publish-in/candidate-bundle.tar.gz /tmp/publish-work
           aws s3 sync "s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/" "/tmp/builder-state/${GAME}/" \
             --endpoint-url "${R2_ENDPOINT_URL}"
 
-      - name: Recheck live baseline before signing (or reconcile already-published pending state)
+      - name: Recheck both public origins before signing (or reconcile already-published pending state)
         id: pre_publish_check
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
           BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
           LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
+          FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
+          CANDIDATE_SHA256: ${{ needs.verify-and-classify.outputs.candidate_sha256 }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/publish-work/existing-packs-manifest.json
+          : "${AWS_ACCESS_KEY_ID:?Missing BUILDER_STATE_WRITE_KEY_ID}"
+          : "${AWS_SECRET_ACCESS_KEY:?Missing BUILDER_STATE_WRITE_SECRET}"
+          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest --require-all \
+            --url "$LIVE_PACKS_MANIFEST_URL" \
+            --url "$FALLBACK_PACKS_MANIFEST_URL" \
+            --output /tmp/publish-work/existing-packs-manifest.json \
+            --status-json /tmp/publish-work/manifest-status.json
           python scripts/ContentUpdate/manage_builder_state.py reconcile \
             --storage-dir /tmp/builder-state \
             --game "$GAME" \
             --live-manifest /tmp/publish-work/existing-packs-manifest.json \
-            --r2-bucket "$BUILDER_STATE_BUCKET" > /tmp/reconcile-result.json
-          REC_ACTION="$(python -c "import json; print(json.load(open('/tmp/reconcile-result.json')).get('action',''))")"
-          if [ "$REC_ACTION" = "reconciled" ]; then
+            --r2-bucket "$BUILDER_STATE_BUCKET" \
+            --result-json /tmp/reconcile-result.json
+          ALREADY="$(python -c "import json; d=json.load(open('/tmp/reconcile-result.json')); print('true' if d.get('action')=='reconciled' and int(d.get('toVersion') or 0)==int('${NEXT_VER}') and d.get('candidateSha256')=='${EXPECTED}' else 'false')")"
+          if [ "$ALREADY" = "true" ]; then
             echo "already_published=true" >> "$GITHUB_OUTPUT"
             echo "Private state reconciled to already-published ${GAME}-v${NEXT_VER}."
             exit 0
           fi
+          python scripts/ContentUpdate/manage_builder_state.py guard-pending \
+            --storage-dir /tmp/builder-state \
+            --game "$GAME" \
+            --version "$NEXT_VER" \
+            --candidate-sha256 "$CANDIDATE_SHA256" \
+            --live-manifest /tmp/publish-work/existing-packs-manifest.json \
+            --github-repo MilkSR/Miror
           echo "already_published=false" >> "$GITHUB_OUTPUT"
           python scripts/ContentUpdate/ci_candidate.py baseline "$GAME" "$BASE_VER" \
             /tmp/publish-work/existing-packs-manifest.json "/tmp/baseline/$GAME"
@@ -641,6 +838,10 @@ jobs:
           if [ -f "/tmp/publish-work/state_update/pack_identity_registry.json" ]; then
             REG_ARG="--registry /tmp/publish-work/state_update/pack_identity_registry.json"
           fi
+          BACKLOG_ARG=""
+          if [ -f "/tmp/publish-work/state_update/pending_backlog.json" ]; then
+            BACKLOG_ARG="--pending-backlog /tmp/publish-work/state_update/pending_backlog.json"
+          fi
           python scripts/ContentUpdate/manage_builder_state.py bootstrap \
             --storage-dir /tmp/new-state \
             --game "$GAME" \
@@ -650,37 +851,41 @@ jobs:
             --reuse-anchors-from "/tmp/builder-state/${GAME}" \
             --cache-dir /tmp/publish-work/state_update/_cache \
             $REG_ARG \
-            $FEATS_ARG
+            $FEATS_ARG \
+            $BACKLOG_ARG
           python scripts/ContentUpdate/manage_builder_state.py verify --storage-dir /tmp/new-state --game "$GAME" --require-anchors
+          cp -a /tmp/publish-in/candidate-bundle.tar.gz "/tmp/new-state/$GAME/candidate-bundle.tar.gz"
           python scripts/ContentUpdate/manage_builder_state.py write-receipt \
             --storage-dir /tmp/new-state \
             --game "$GAME" \
             --baseline-version "$BASE_VER" \
             --version "$NEXT_VER" \
             --candidate-sha256 "$CANDIDATE_SHA256" \
-            --candidate-bundle-key "candidates/${GITHUB_RUN_ID}/${GAME}/candidate-bundle.tar.gz" \
+            --candidate-bundle-key "builder-state/${GAME}/pending-v${NEXT_VER}/${EXPECTED}/candidate-bundle.tar.gz" \
             --manifest /tmp/publish-work/packs-manifest.json
 
       - name: Stage verified next private state to pending-vN before public publish
         if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
           BUILDER_STATE_BUCKET: ${{ vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
         run: |
           set -euo pipefail
-          aws s3 sync "/tmp/new-state/$GAME/" \
-            "s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/pending-v${NEXT_VER}/" \
-            --delete --endpoint-url "$R2_ENDPOINT_URL"
+          pending="s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/pending-v${NEXT_VER}/"
+          # Publish a complete digest-specific payload first. Only then switch the receipt.
+          aws s3 cp "/tmp/new-state/$GAME/" "$pending$EXPECTED/" --recursive --endpoint-url "$R2_ENDPOINT_URL"
+          aws s3 cp "/tmp/new-state/$GAME/promotion_receipt.json" "${pending}promotion_receipt.json" \
+            --endpoint-url "$R2_ENDPOINT_URL"
 
       - name: Publish signed pack to public origins
         if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
@@ -689,7 +894,7 @@ jobs:
         run: |
           set -euo pipefail
           : "${GH_TOKEN:?Missing public publisher token}"
-          : "${AWS_ACCESS_KEY_ID:?Missing CDN publisher}" "${AWS_SECRET_ACCESS_KEY:?Missing CDN publisher}"
+          : "${AWS_ACCESS_KEY_ID:?Missing R2_PUBLISH_KEY_ID}" "${AWS_SECRET_ACCESS_KEY:?Missing R2_PUBLISH_SECRET}"
           python scripts/ContentUpdate/publish_r2_and_github.py \
             --manifest /tmp/publish-work/packs-manifest.json \
             --staging-root /tmp/publish-work/r2-staging \
@@ -703,8 +908,8 @@ jobs:
       - name: Advance private state before changelogs or downstream jobs
         if: steps.pre_publish_check.outputs.already_published != 'true'
         env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_WRITE_SECRET }}
           AWS_DEFAULT_REGION: auto
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
@@ -713,7 +918,7 @@ jobs:
           set -euo pipefail
           target="s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}"
           aws s3 cp "/tmp/new-state/$GAME/" "$target/" --recursive \
-            --exclude latest.json --exclude promotion_receipt.json --endpoint-url "$R2_ENDPOINT_URL"
+            --exclude latest.json --exclude promotion_receipt.json --exclude candidate-bundle.tar.gz --endpoint-url "$R2_ENDPOINT_URL"
           aws s3 cp "/tmp/new-state/$GAME/latest.json" "$target/latest.json" --endpoint-url "$R2_ENDPOINT_URL"
           aws s3 rm "$target/pending-v${NEXT_VER}/" --recursive --endpoint-url "$R2_ENDPOINT_URL"
           aws s3 cp "/tmp/publish-work/${GAME}-v${NEXT_VER}.md" \
@@ -773,6 +978,7 @@ jobs:
           fi
 
   # Job 4: Open a GitHub Issue whenever verification returns AMBER or RED.
+  # ZERO R2 secrets.
   notify-amber-or-red:
     needs: [acquire-and-stage, verify-and-classify]
     if: >-
@@ -782,30 +988,35 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       issues: write
+    env:
+      GAME: ${{ needs.acquire-and-stage.outputs.candidate_game }}
+      BASE_VER: ${{ needs.acquire-and-stage.outputs.baseline_version }}
+      NEXT_VER: ${{ needs.acquire-and-stage.outputs.next_version }}
+      SHA: ${{ needs.acquire-and-stage.outputs.candidate_sha256 }}
     steps:
+      - name: Download verdict and changelog artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: candidate-verdict-${{ needs.acquire-and-stage.outputs.candidate_game }}
+          path: /tmp/verdict-in
+
       - name: Open review issue for AMBER/RED verdict
         env:
+          CLASS: ${{ needs.verify-and-classify.outputs.classification || 'RED' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_READ_KEY_ID || secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.BUILDER_STATE_READ_SECRET || secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
-          BUILDER_CANDIDATE_BUCKET: ${{ vars.BUILDER_CANDIDATE_BUCKET || vars.BUILDER_STATE_BUCKET || 'miror-builder-private' }}
         run: |
           set -euo pipefail
-          GAME="${{ needs.acquire-and-stage.outputs.candidate_game }}"
-          BASE_VER="${{ needs.acquire-and-stage.outputs.baseline_version }}"
-          NEXT_VER="${{ needs.acquire-and-stage.outputs.next_version }}"
-          SHA="${{ needs.acquire-and-stage.outputs.candidate_sha256 }}"
-          CLASS="${{ needs.verify-and-classify.outputs.classification || 'RED' }}"
-          aws s3 cp "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/verdict.json" /tmp/verdict.json \
-            --endpoint-url "${R2_ENDPOINT_URL}" || echo '{"verdict":"RED","reasons":["verdict.json missing"]}' > /tmp/verdict.json
-          aws s3 cp "s3://${BUILDER_CANDIDATE_BUCKET}/candidates/${GITHUB_RUN_ID}/${GAME}/changelog.md" /tmp/changelog.md \
-            --endpoint-url "${R2_ENDPOINT_URL}" || true
+          [[ "$GAME" =~ ^(pokemon|mtg)$ && "$BASE_VER" =~ ^[1-9][0-9]*$ && "$NEXT_VER" =~ ^[1-9][0-9]*$ ]]
+          [[ "$NEXT_VER" -eq $((BASE_VER + 1)) && "$SHA" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$CLASS" =~ ^(AMBER|RED)$ ]]
+          if [ ! -f /tmp/verdict-in/verdict.json ]; then
+            mkdir -p /tmp/verdict-in
+            echo '{"verdict":"RED","reasons":["verdict.json missing"]}' > /tmp/verdict-in/verdict.json
+          fi
           CHANGELOG_SECTION=""
-          if [ -f /tmp/changelog.md ]; then
-            CHANGELOG_SECTION="$(cat /tmp/changelog.md)"
+          if [ -f /tmp/verdict-in/changelog.md ]; then
+            CHANGELOG_SECTION="$(cat /tmp/verdict-in/changelog.md)"
           fi
           BODY="$(cat <<EOF
           Automated content pack verification returned **${CLASS}** for \`${GAME}-v${NEXT_VER}\`.
@@ -815,7 +1026,7 @@ jobs:
           - \`artifact_run_id\`: \`${GITHUB_RUN_ID}\`
 
           \`\`\`json
-          $(cat /tmp/verdict.json)
+          $(cat /tmp/verdict-in/verdict.json)
           \`\`\`
 
           ${CHANGELOG_SECTION}

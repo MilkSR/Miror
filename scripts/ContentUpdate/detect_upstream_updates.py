@@ -609,12 +609,16 @@ class ScryfallAdapter(UpstreamAdapter):
                 for c in scannable_candidates
                 if not self._has_image(c)
             ]
-            target_size = printed_size if printed_size is not None else (len(cards) if bulk_cards_by_set is not None else card_count)
-            size_ready = len(scannable_candidates) >= target_size
-            # When using bulk data, only treat a released set below printed_size as complete after a 14-day
+            target_size = (
+                printed_size
+                if printed_size is not None and printed_size > 0
+                else (card_count if card_count > 0 else None)
+            )
+            size_ready = target_size is not None and len(scannable_candidates) >= target_size
+            # When using bulk data, only treat a released set below target_size as complete after a 14-day
             # grace window AND at least 90% coverage (prevents shipping 20/250 partial sets on release day).
-            if printed_size is not None and printed_size >= ctx.min_full_set_cards:
-                min_released_bulk = max(ctx.min_full_set_cards, int((printed_size * 90 + 99) // 100))
+            if target_size is not None and target_size >= ctx.min_full_set_cards:
+                min_released_bulk = max(ctx.min_full_set_cards, int((target_size * 90 + 99) // 100))
                 released_bulk_ready = (
                     bulk_cards_by_set is not None
                     and date_ready
@@ -623,11 +627,11 @@ class ScryfallAdapter(UpstreamAdapter):
                     and len(scannable_candidates) >= min_released_bulk
                 )
             else:
-                released_bulk_ready = bulk_cards_by_set is not None and date_ready and len(scannable_candidates) > 0
+                released_bulk_ready = False
             images_complete = len(missing_imgs) == 0
 
-            # Require FULL set completeness (never mark a 1/100 partial spoiler set ready even if released_at <= today).
-            if (size_ready or released_bulk_ready) and images_complete:
+            # Require release-date readiness AND full set completeness (never ship 20/250 spoilers or unreleased sets).
+            if date_ready and (size_ready or released_bulk_ready) and images_complete:
                 if len(scannable_candidates) < ctx.min_full_set_cards:
                     new_ids = sorted(
                         f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}"
@@ -817,7 +821,16 @@ class TcgdexAdapter(UpstreamAdapter):
                 is_reconciling_existing = True
 
             # Skip historical pre-horizon sets absent from existing baseline (before amber check / image probing).
-            if not is_mapped and local_id not in ctx.existing_sets and not is_open_ended and release_date is not None and release_date < ctx.baseline_horizon:
+            # Always re-check sets explicitly tracked in the previous pending backlog.
+            if (
+                not is_mapped
+                and local_id not in ctx.existing_sets
+                and local_id not in prev_pending_set
+                and remote_id not in prev_pending_set
+                and not is_open_ended
+                and release_date is not None
+                and release_date < ctx.baseline_horizon
+            ):
                 continue
 
             # Never auto-mint hyphenated local set IDs for post-horizon / undated unknown sets!
@@ -1079,6 +1092,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--scryfall-bulk-cache", type=Path, default=None, help="Local cache path for Scryfall default-cards bulk JSON/JSON.gz")
     parser.add_argument("--scryfall-sets-cache", type=Path, default=None, help="Local cache path to write Scryfall /sets metadata JSON")
     parser.add_argument("--output", type=Path, default=None, help="Write JSON detection report to path")
+    parser.add_argument("--write-backlog", type=Path, default=None, help="Write updated pending_backlog.json to path")
     return parser.parse_args(argv)
 
 
@@ -1116,6 +1130,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             else default_http_get_json
         )
         result = adapter.detect(ctx, fetcher)
+        if args.write_backlog is not None:
+            args.write_backlog.parent.mkdir(parents=True, exist_ok=True)
+            args.write_backlog.write_text(
+                json.dumps(result.backlog_updates, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
         payload = result.to_dict()
         encoded = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         if args.output:
