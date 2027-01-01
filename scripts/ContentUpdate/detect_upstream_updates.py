@@ -303,6 +303,7 @@ class DetectionContext:
     today: dt.date
     existing_sets: Mapping[str, int] = field(default_factory=dict)  # set_id -> current card count
     existing_card_ids: Mapping[str, frozenset[str]] = field(default_factory=dict)  # set_id -> canonical card IDs
+    missing_embeddings: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     last_publish_date: dt.date | None = None
     coalesce_days: int = DEFAULT_COALESCE_DAYS
     baseline_horizon: dt.date = field(default_factory=lambda: dt.date.fromisoformat(DEFAULT_BASELINE_HORIZON))
@@ -332,6 +333,7 @@ class DetectionResult:
     ready_sets: list[dict[str, Any]] = field(default_factory=list)
     deferred_sets: list[dict[str, Any]] = field(default_factory=list)
     amber_reasons: list[dict[str, Any]] = field(default_factory=list)
+    embedding_retries: dict[str, str] = field(default_factory=dict)
     backlog_updates: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -342,6 +344,7 @@ class DetectionResult:
             "ready_sets": self.ready_sets,
             "deferred_sets": self.deferred_sets,
             "amber_reasons": self.amber_reasons,
+            "embedding_retries": self.embedding_retries,
             "backlog_updates": self.backlog_updates,
         }
 
@@ -825,7 +828,7 @@ class TcgdexAdapter(UpstreamAdapter):
                     and f"{local_id}-{tcgdex_puller.local_number(str(cs.get('localId') or '').strip())}" not in existing_ids
                     for cs in card_stubs
                 )
-                if not has_unseen_stub:
+                if not has_unseen_stub and existing_ids.isdisjoint(ctx.missing_embeddings):
                     continue
                 is_open_ended = True
                 is_reconciling_existing = True
@@ -881,10 +884,19 @@ class TcgdexAdapter(UpstreamAdapter):
                 norm_num = tcgdex_puller.local_number(raw_local)
                 cid = f"{local_id}-{norm_num}"
                 remote_cid = str(cstub.get("id") or "").strip()
+                raw_img = str(cstub.get("image") or "").strip()
                 if is_open_ended and cid in existing_ids:
+                    # Already published: retry missing fronts independently of card batching.
+                    gap = ctx.missing_embeddings.get(cid)
+                    if gap and gap["set_id"] == local_id and gap["name"] == cstub.get("name"):
+                        _, fallback = tcgdex_puller.scrydex_image_candidates(
+                            cid, local_id, norm_num, scrydex_aliases=scrydex_aliases,
+                        )
+                        urls = tcgdex_puller.image_candidates(raw_img) + fallback
+                        if urls and (ctx.image_probe is None or any(ctx.image_probe(url) for url in urls)):
+                            result.embedding_retries[cid] = raw_img
                     scannable_count += 1
                     continue
-                raw_img = str(cstub.get("image") or "").strip()
                 has_tcgdex_img = bool(
                     raw_img
                     and (
@@ -1103,6 +1115,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--game", required=True, choices=sorted(ADAPTER_REGISTRY), help="Target game pack id")
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY_PATH, help="Path to pack_identity_registry.json")
+    parser.add_argument("--missing-embeddings", type=Path)
     parser.add_argument("--cache-dir", type=Path, default=None, help="Existing local _cache dir for card counts")
     parser.add_argument("--pending-backlog", type=Path, default=None, help="Path to pending_backlog.json")
     parser.add_argument("--last-publish-date", default=None, help="ISO date YYYY-MM-DD of last published pack")
@@ -1134,6 +1147,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         ctx = DetectionContext(
             today=today,
+            missing_embeddings=json.loads(args.missing_embeddings.read_bytes()) if args.missing_embeddings else {},
             existing_sets=load_existing_set_counts(args.cache_dir),
             existing_card_ids=load_existing_set_card_ids(args.cache_dir),
             last_publish_date=last_pub,

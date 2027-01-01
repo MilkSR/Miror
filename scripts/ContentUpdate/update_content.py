@@ -529,6 +529,9 @@ def build(args: argparse.Namespace) -> Path:
                     if cid and cid not in baseline_snapshot.ids:
                         sid = cache_file.stem
                         contributing_set_ids.add(validate_local_set_id(sid))
+        # Image recovery must not grant metadata-write scope on historical sets.
+        for sid in getattr(args, "embedding_set", ()) or ():
+            contributing_set_ids.add(validate_local_set_id(sid))
         ordered_index_ids = list(local_set_ids)
         selected_folded = {sid.casefold() for sid in ordered_index_ids}
         ordered_index_ids.extend(
@@ -817,6 +820,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--index-mode", choices=("append", "rebuild"), default="append")
     parser.add_argument("--model", type=Path, help="Location of the hash-pinned frozen OTA producer TFLite, if no longer app-bundled")
     parser.add_argument("--export-report", type=Path, default=None, help="Forward PrintLens export report path to build_v3_global_index.py")
+    parser.add_argument("--embedding-set", action="append", default=[], help="Index additional recovered images only")
     parser.add_argument("--append-headless", action="store_true", help="Forward --append-headless to build_v3_global_index.py")
     parser.add_argument("--anchor-manifest", type=Path, default=None, help="Forward --anchor-manifest to build_v3_global_index.py")
     parser.add_argument("--artwork-feature-cache", type=Path, default=None, help="Forward --artwork-feature-cache to build_cards_db_v3.py")

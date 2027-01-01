@@ -111,6 +111,10 @@ jobs:
                 --storage-dir /tmp/builder-state \
                 --game "$g" \
                 --dest-dir "/tmp/staging/state/${g}"
+              BASE_VER="$(python -c "import json; print(int(json.load(open('/tmp/builder-state/${g}/latest.json'))['version']))")"
+              python scripts/ContentUpdate/ci_candidate.py baseline "$g" "$BASE_VER" \
+                /tmp/live-packs-manifest.json "/tmp/baseline/$g" \
+                --prepare-state "/tmp/staging/state/$g"
             )
             RC=$?
             set -e
@@ -154,10 +158,7 @@ jobs:
               if [ -f "/tmp/staging/state/${g}/pack_identity_registry.json" ]; then
                 REG_PATH="/tmp/staging/state/${g}/pack_identity_registry.json"
               fi
-              EXTRA_ARGS=""
-              if [ -d "/tmp/staging/state/${g}/_cache" ]; then
-                EXTRA_ARGS="$EXTRA_ARGS --cache-dir /tmp/staging/state/${g}/_cache"
-              fi
+              EXTRA_ARGS="--cache-dir /tmp/staging/state/${g}/published-cache --missing-embeddings /tmp/staging/state/${g}/missing-embeddings.json"
               if [ -f "/tmp/staging/state/${g}/pending_backlog.json" ]; then
                 EXTRA_ARGS="$EXTRA_ARGS --pending-backlog /tmp/staging/state/${g}/pending_backlog.json"
               fi
@@ -180,6 +181,7 @@ jobs:
           import json
           d = json.load(open('/tmp/staging/detect_${g}.json'))
           lines = ['### Upstream Detection: \`${g}\`', '', f\"- Ready: **{len(d.get('ready_sets', []))}** | Deferred: **{len(d.get('deferred_sets', []))}** | Amber: **{len(d.get('amber_reasons', []))}**\"]
+          lines.append('Existing cards with recoverable artwork: ' + str(len(d.get('embedding_retries', {}))))
           for item in d.get('amber_reasons', []):
               lines.append(f\"  - AMBER \`{item.get('remote_set_id', '?')}\`: {item.get('reason','')}\")
           for s in d.get('ready_sets', [])[:20]:
@@ -269,7 +271,7 @@ jobs:
               continue
             fi
 
-            rm -rf /tmp/build-out /tmp/candidate-out "/tmp/baseline/${GAME}"
+            rm -rf /tmp/build-out /tmp/candidate-out
             set +e
             (
               set -euo pipefail
@@ -279,16 +281,7 @@ jobs:
               rm -rf "$DATA_ROOT"
               mkdir -p "$DATA_ROOT/_cache" "$BUILD_OUT" "$CANDIDATE_OUT/state_update" "/tmp/baseline/${GAME}"
 
-              if [ -d "/tmp/staging/state/${GAME}/_cache" ]; then
-                cp -a "/tmp/staging/state/${GAME}/_cache/." "$DATA_ROOT/_cache/"
-              fi
-
-              python scripts/ContentUpdate/manage_builder_state.py select-live-manifest \
-                --url "$LIVE_PACKS_MANIFEST_URL" \
-                --url "$FALLBACK_PACKS_MANIFEST_URL" \
-                --output /tmp/live-packs-manifest.json
-              python scripts/ContentUpdate/ci_candidate.py baseline "$GAME" "$G_BASE_VER" \
-                /tmp/live-packs-manifest.json "/tmp/baseline/$GAME"
+              cp -a "/tmp/staging/state/${GAME}/published-cache/." "$DATA_ROOT/_cache/"
 
               READY_SET_IDS="$(python -c "import json; d=json.load(open('/tmp/staging/detect_${GAME}.json')); print(' '.join(s['set_id'] for s in d.get('ready_sets', [])))")"
 
@@ -326,7 +319,18 @@ jobs:
                       if rid:
                           cmd.extend(['--include-card-id', str(rid)])
               subprocess.run(cmd, check=True)
+          sys.path.insert(0, 'scripts/ContentUpdate')
+          from pathlib import Path
+          from publisher_inventory import recover_images
+          recovered = recover_images(
+              Path(data_root), json.loads(Path('/tmp/staging/state/pokemon/missing-embeddings.json').read_bytes()),
+              d.get('embedding_retries', {}), json.loads(Path('/tmp/work-registry.json').read_bytes()),
+          )
+          Path('/tmp/recovered-sets.txt').write_text(' '.join(recovered))
           PY
+                for sid in $(cat /tmp/recovered-sets.txt); do
+                  LOCAL_SET_ARGS="$LOCAL_SET_ARGS --embedding-set $sid"
+                done
                 for sid in $READY_SET_IDS; do
                   LOCAL_SET_ARGS="$LOCAL_SET_ARGS --local-set-id $sid"
                 done
@@ -416,6 +420,13 @@ jobs:
               python scripts/ContentUpdate/ci_candidate.py stage "$GAME" "$G_BASE_VER" "$BUILD_OUT" "$CANDIDATE_OUT" \
                 --detection "/tmp/staging/detect_${GAME}.json"
               cp -a "${DATA_ROOT}/_cache" "${CANDIDATE_OUT}/state_update/_cache"
+              python - "$GAME" "$CANDIDATE_OUT" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/ContentUpdate')
+          from publisher_inventory import preserve_held
+          preserve_held(Path('/tmp/staging/state') / sys.argv[1], Path(sys.argv[2]) / 'state_update/_cache')
+          PY
               if [ -f "/tmp/staging/backlog_${GAME}.json" ]; then
                 cp -a "/tmp/staging/backlog_${GAME}.json" "${CANDIDATE_OUT}/state_update/pending_backlog.json"
               fi

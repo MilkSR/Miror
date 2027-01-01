@@ -76,6 +76,9 @@ def verify(candidate, baseline_dir, game, version, verdict, digest):
         args.append("--require-pack-metadata")
     for sid in meta["ready_set_ids"]:
         args.extend([f"--require-set={sid}", f"--metadata-update-set={sid}"])
+        if game == "pokemon":
+            # Matches the strip-mode builder. Only inherited image gaps qualify.
+            args.append(f"--maintenance-set={sid}")
     # Detection can require review, never override a verifier failure.
     for reason in meta["amber_reasons"]:
         args.append("--amber-flag=" + json.dumps(reason, sort_keys=True))
@@ -107,12 +110,16 @@ def main():
     parser.add_argument("version", type=int, help="Expected baseline version")
     parser.add_argument("source", type=Path, help="Manifest, build root or candidate")
     parser.add_argument("dest", type=Path, help="Baseline directory or staging destination")
+    parser.add_argument("--prepare-state", type=Path)
     parser.add_argument("--detection", type=Path)
     parser.add_argument("--verdict-json", type=Path)
     parser.add_argument("--digest")
     args = parser.parse_args()
     if args.command == "baseline":
         baseline(args.source, args.dest, args.game, args.version)
+        if args.prepare_state:
+            from publisher_inventory import prepare_inventory
+            prepare_inventory(args.dest, args.prepare_state, args.game)
     elif args.command == "stage":
         if not args.detection:
             parser.error("stage requires --detection")
