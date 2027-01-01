@@ -669,6 +669,68 @@ def select_live_manifest(
     return status
 
 
+def repair_primary_manifest(urls: Sequence[str], output: Path, bucket: str) -> None:
+    """Finish the last public PUT before private reconciliation, with CDN-only credentials."""
+    import ci_candidate
+
+    if len(urls) != 2 or not all(urls):
+        raise BuilderStateError("Expected primary and fallback manifest URLs")
+    primary, fallback = urls
+    primary = primary.strip()
+    fallback = fallback.strip()
+    key = "packs/packs-manifest.json"
+    aws = ["aws", "s3api", "--endpoint-url", os.environ["R2_ENDPOINT_URL"], "--bucket", bucket]
+
+    def api(operation, object_key, *args):
+        result = subprocess.run([*aws[:2], operation, *aws[2:], "--key", object_key, *args],
+                                capture_output=True, text=True, check=True)
+        return json.loads(result.stdout)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        current = root / "current.json"
+        etag = api("get-object", key, str(current))["ETag"]
+        # Check the object itself as well as both public endpoints. A cached CDN
+        # response must never let us overwrite a newer object or lose a sibling.
+        status = select_live_manifest([fallback, primary, current.as_uri()], output, require_all=True)
+        if status["errors"]:
+            raise BuilderStateError("Both public origins must be reachable")
+        behind = status["originsBehind"]
+        if any(fallback in lag for lag in behind.values()):
+            raise BuilderStateError("GitHub manifest behind primary; refusing promotion")
+        changed = [game for game, lag in behind.items() if current.as_uri() in lag]
+        if not changed:
+            return
+        # Restore the exact published bytes, including generation metadata. Abort on a race.
+        proposed = json.loads(output.read_bytes())
+        with urllib.request.urlopen(urllib.request.Request(fallback, headers={"User-Agent": "MirorBuilderState/1.0"}),
+                                    timeout=30) as response:
+            published = response.read()
+        if json.loads(published) != proposed:
+            raise BuilderStateError("GitHub manifest changed during recovery")
+        atomic_write_bytes(output, published)
+        for game in changed:
+            entry = proposed["packs"][game]
+            if game not in ("pokemon", "mtg") or entry["tag"] != f"{game}-v{entry['version']}":
+                raise BuilderStateError("Unexpected pack identity during repair")
+            for f in entry["files"]:
+                obj = "packs/" + entry["tag"] + "/" + f["transferName"]
+                if f["primaryUrl"] != primary.removesuffix(key) + obj:
+                    raise BuilderStateError("Unexpected primary asset URL")
+                meta = api("head-object", obj)
+                if (meta["ContentLength"] != f["transferBytes"]
+                        or meta["Metadata"]["sha256"] != f["transferSha256"]):
+                    raise BuilderStateError(f"Invalid primary asset {obj}")
+            ci_candidate.baseline(output, root / game, game, entry["version"])
+        api("put-object", key, "--body", str(output), "--if-match", etag,
+            "--content-type", "application/json", "--cache-control", "public, max-age=60, must-revalidate",
+            "--metadata", "sha256=" + sha256_file(output))
+        verified = root / "verified.json"
+        api("get-object", key, str(verified))
+        if verified.read_bytes() != output.read_bytes():
+            raise BuilderStateError("R2 manifest readback mismatch; retaining pending state")
+
+
 def _pending_payload(pending: Path, receipt: Mapping[str, Any]) -> Path:
     digest = str(receipt.get("candidateSha256") or "")
     if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
@@ -694,6 +756,7 @@ def guard_pending_state(
     if len(expected_sha) != 64 or any(c not in "0123456789abcdef" for c in expected_sha):
         raise BuilderStateError("Invalid candidate digest")
     receipt_path = game_dir / f"pending-v{version}" / "promotion_receipt.json"
+    resume = False
     if receipt_path.is_file():
         existing = json.loads(receipt_path.read_text(encoding="utf-8"))
         existing_sha = str(existing.get("candidateSha256") or "").strip().lower()
@@ -701,6 +764,12 @@ def guard_pending_state(
         # A missing/corrupt bundle can be superseded only after a privileged, dual-origin
         # and release-tag check. Each payload and its own receipt stay under its digest.
         unusable = not bundle.is_file() or sha256_file(bundle) != existing_sha
+        resume = (
+            existing_sha == expected_sha and not unusable and live_manifest_path is not None
+            and existing.get("game") == game and existing.get("version") == version
+            and existing.get("baselineVersion") == version - 1 and bool(existing.get("packFiles"))
+            and json.loads((bundle.parent / "promotion_receipt.json").read_bytes()) == existing
+        )
         if existing_sha != expected_sha and not (unusable and github_repo and live_manifest_path):
             raise BuilderStateError(
                 f"Refusing to overwrite pending-v{version} for {game}: "
@@ -725,7 +794,8 @@ def guard_pending_state(
         req = urllib.request.Request(url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=15) as resp:
-                if resp.status == 200:
+                # The publisher separately checks every existing asset and never clobbers it.
+                if resp.status != 200 or not resume:
                     raise BuilderStateError(
                         f"Refusing to overwrite pending-v{version} for {game}: GitHub release {tag} already exists"
                     )
@@ -957,6 +1027,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p_sel.add_argument("--output", type=Path, required=True)
     p_sel.add_argument("--status-json", type=Path, default=None)
     p_sel.add_argument("--require-all", action="store_true")
+    p_sel.add_argument("--repair-r2", metavar="CDN_BUCKET")
 
     p_guard = sub.add_parser("guard-pending", help="Refuse overwriting pending-vN bound to a different/published candidate")
     p_guard.add_argument("--storage-dir", type=Path, required=True)
@@ -1034,6 +1105,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
         if args.command == "select-live-manifest":
+            if args.repair_r2:
+                if not args.require_all:
+                    raise BuilderStateError("Repair requires --require-all")
+                repair_primary_manifest(args.urls, args.output, args.repair_r2)
+                return 0
             res = select_live_manifest(args.urls, args.output, status_json=args.status_json, require_all=args.require_all)
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0

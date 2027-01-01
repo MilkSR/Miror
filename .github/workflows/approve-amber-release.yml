@@ -32,7 +32,7 @@ permissions:
 
 jobs:
   approve-and-publish:
-    if: github.actor == 'MilkSR'
+    if: github.actor == 'MilkSR' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     concurrency: content-pack-promotion
     environment: production-content-signing
@@ -126,11 +126,22 @@ jobs:
           if verdict['verdict'] != 'AMBER' or verdict['candidate_sha256'] != os.environ['EXPECTED']:
               raise SystemExit('Expected a digest-bound AMBER verdict')
           PY
-          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest --require-all \
-            --url "$LIVE_PACKS_MANIFEST_URL" \
-            --url "$FALLBACK_PACKS_MANIFEST_URL" \
-            --output /tmp/amber-work/existing-packs-manifest.json \
-            --status-json /tmp/amber-work/manifest-status.json
+
+      - name: Verify both origins and finish interrupted CDN publication
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_CDN_BUCKET: ${{ vars.R2_CDN_BUCKET || 'miror-cdn' }}
+          LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
+          FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
+        run: |
+          set -euo pipefail
+          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest --require-all --repair-r2 "$R2_CDN_BUCKET" \
+            --url "$LIVE_PACKS_MANIFEST_URL" --url "$FALLBACK_PACKS_MANIFEST_URL" \
+            --output /tmp/amber-work/existing-packs-manifest.json
 
       - name: Recheck live baseline and rerun verify_content_release.py with the same detector flags
         id: pre_publish_check

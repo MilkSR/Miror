@@ -510,6 +510,7 @@ jobs:
   persist-reconciled-state:
     needs: acquire-and-stage
     if: >-
+      github.ref == 'refs/heads/main' &&
       needs.acquire-and-stage.outputs.reconciled_games != '' &&
       always() && !cancelled() &&
       inputs.dry_run != true
@@ -530,6 +531,22 @@ jobs:
       - name: Install dependencies
         run: "python -m pip install --require-hashes --only-binary=:all: -r scripts/ContentUpdate/ci_workflows/requirements.lock"
 
+      - name: Verify both origins and finish interrupted CDN publication
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_CDN_BUCKET: ${{ vars.R2_CDN_BUCKET || 'miror-cdn' }}
+          LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
+          FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
+        run: |
+          set -euo pipefail
+          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest --require-all --repair-r2 "$R2_CDN_BUCKET" \
+            --url "$LIVE_PACKS_MANIFEST_URL" --url "$FALLBACK_PACKS_MANIFEST_URL" \
+            --output /tmp/live-packs-manifest.json
+
       - name: Reconcile private R2 state to already-published live manifest
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.BUILDER_STATE_WRITE_KEY_ID }}
@@ -546,10 +563,6 @@ jobs:
           : "${AWS_ACCESS_KEY_ID:?Missing BUILDER_STATE_WRITE_KEY_ID}"
           : "${AWS_SECRET_ACCESS_KEY:?Missing BUILDER_STATE_WRITE_SECRET}"
           mkdir -p /tmp/builder-state
-          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest \
-            --url "$LIVE_PACKS_MANIFEST_URL" \
-            --url "$FALLBACK_PACKS_MANIFEST_URL" \
-            --output /tmp/live-packs-manifest.json
           for g in $GAMES; do
             [[ "$g" =~ ^(pokemon|mtg)$ ]]
             mkdir -p "/tmp/builder-state/${g}"
@@ -689,6 +702,7 @@ jobs:
       always() && !cancelled() &&
       needs.acquire-and-stage.result == 'success' &&
       needs.verify-and-classify.result == 'success' &&
+      github.ref == 'refs/heads/main' &&
       (needs.persist-reconciled-state.result == 'success' || needs.persist-reconciled-state.result == 'skipped') &&
       needs.verify-and-classify.outputs.classification == 'GREEN' &&
       inputs.dry_run != true
@@ -752,6 +766,22 @@ jobs:
           aws s3 sync "s3://${BUILDER_STATE_BUCKET}/builder-state/${GAME}/" "/tmp/builder-state/${GAME}/" \
             --endpoint-url "${R2_ENDPOINT_URL}"
 
+      - name: Verify both origins and finish interrupted CDN publication
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_PUBLISH_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_PUBLISH_SECRET }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_CDN_BUCKET: ${{ vars.R2_CDN_BUCKET || 'miror-cdn' }}
+          LIVE_PACKS_MANIFEST_URL: ${{ vars.LIVE_PACKS_MANIFEST_URL || 'https://cdn.miror.dog/packs/packs-manifest.json' }}
+          FALLBACK_PACKS_MANIFEST_URL: https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json
+        run: |
+          set -euo pipefail
+          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest --require-all --repair-r2 "$R2_CDN_BUCKET" \
+            --url "$LIVE_PACKS_MANIFEST_URL" --url "$FALLBACK_PACKS_MANIFEST_URL" \
+            --output /tmp/publish-work/existing-packs-manifest.json
+
       - name: Recheck both public origins before signing (or reconcile already-published pending state)
         id: pre_publish_check
         env:
@@ -769,11 +799,6 @@ jobs:
           set -euo pipefail
           : "${AWS_ACCESS_KEY_ID:?Missing BUILDER_STATE_WRITE_KEY_ID}"
           : "${AWS_SECRET_ACCESS_KEY:?Missing BUILDER_STATE_WRITE_SECRET}"
-          python scripts/ContentUpdate/manage_builder_state.py select-live-manifest --require-all \
-            --url "$LIVE_PACKS_MANIFEST_URL" \
-            --url "$FALLBACK_PACKS_MANIFEST_URL" \
-            --output /tmp/publish-work/existing-packs-manifest.json \
-            --status-json /tmp/publish-work/manifest-status.json
           python scripts/ContentUpdate/manage_builder_state.py reconcile \
             --storage-dir /tmp/builder-state \
             --game "$GAME" \
