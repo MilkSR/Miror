@@ -176,20 +176,8 @@ jobs:
                 --registry "$REG_PATH" \
                 --write-backlog "/tmp/staging/backlog_${g}.json" \
                 $EXTRA_ARGS \
+                --summary "$GITHUB_STEP_SUMMARY" \
                 --output "/tmp/staging/detect_${g}.json"
-              python -c "
-          import json
-          d = json.load(open('/tmp/staging/detect_${g}.json'))
-          lines = ['### Upstream Detection: \`${g}\`', '', f\"- Ready: **{len(d.get('ready_sets', []))}** | Deferred: **{len(d.get('deferred_sets', []))}** | Amber: **{len(d.get('amber_reasons', []))}**\"]
-          lines.append('Existing cards with recoverable artwork: ' + str(len(d.get('embedding_retries', {}))))
-          for item in d.get('amber_reasons', []):
-              lines.append(f\"  - AMBER \`{item.get('remote_set_id', '?')}\`: {item.get('reason','')}\")
-          for s in d.get('ready_sets', [])[:20]:
-              lines.append(f\"  - READY \`{s.get('set_id')}\`: {s.get('reason','')}\")
-          for s in d.get('deferred_sets', [])[:20]:
-              lines.append(f\"  - DEFERRED \`{s.get('set_id', s.get('remote_set_id','?'))}\`: {s.get('reason','')}\")
-          print('\n'.join(lines) + '\n')
-          " >> "$GITHUB_STEP_SUMMARY"
             )
             DETECT_RC=$?
             set -e
@@ -315,9 +303,11 @@ jobs:
                   '--aggregate-only',
               ]
               if s.get('is_open_ended'):
-                  for rid in s.get('new_remote_card_ids') or ():
-                      if rid:
-                          cmd.extend(['--include-card-id', str(rid)])
+                  ids = s.get('new_remote_card_ids') or []
+                  if not ids or not all(ids) or len(set(ids)) != len(ids) or len(ids) != s['new_cards_count']:
+                      raise ValueError(f'Incomplete selection for {local_id}')
+                  for rid in ids:
+                      cmd.extend(['--include-card-id', str(rid)])
               subprocess.run(cmd, check=True)
           sys.path.insert(0, 'scripts/ContentUpdate')
           from pathlib import Path

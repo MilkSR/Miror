@@ -303,6 +303,7 @@ class DetectionContext:
     today: dt.date
     existing_sets: Mapping[str, int] = field(default_factory=dict)  # set_id -> current card count
     existing_card_ids: Mapping[str, frozenset[str]] = field(default_factory=dict)  # set_id -> canonical card IDs
+    existing_names: Mapping[str, str] = field(default_factory=dict)
     missing_embeddings: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     last_publish_date: dt.date | None = None
     coalesce_days: int = DEFAULT_COALESCE_DAYS
@@ -333,6 +334,10 @@ class DetectionResult:
     ready_sets: list[dict[str, Any]] = field(default_factory=list)
     deferred_sets: list[dict[str, Any]] = field(default_factory=list)
     amber_reasons: list[dict[str, Any]] = field(default_factory=list)
+    # These rows are excluded before staging. Candidate AMBER flags must not
+    # turn unrelated GREEN additions into manual releases.
+    identity_reviews: list[dict[str, str]] = field(default_factory=list)
+    matched_aliases: dict[str, list[str]] = field(default_factory=dict)
     embedding_retries: dict[str, str] = field(default_factory=dict)
     backlog_updates: dict[str, Any] = field(default_factory=dict)
 
@@ -344,6 +349,8 @@ class DetectionResult:
             "ready_sets": self.ready_sets,
             "deferred_sets": self.deferred_sets,
             "amber_reasons": self.amber_reasons,
+            "identity_reviews": self.identity_reviews,
+            "matched_aliases": self.matched_aliases,
             "embedding_retries": self.embedding_retries,
             "backlog_updates": self.backlog_updates,
         }
@@ -711,7 +718,7 @@ class ScryfallAdapter(UpstreamAdapter):
                     "coalesce_days": ctx.coalesce_days,
                     "min_promo_cards": ctx.min_promo_cards,
                     "reason": (
-                        f"coalescing_open_ended (new_cards={total_new_promo_cards}/{ctx.min_promo_cards}, "
+                        f"coalescing_open_ended (batch={total_new_promo_cards}/{ctx.min_promo_cards}, "
                         f"days={ctx.days_since_last_publish}/{ctx.coalesce_days}d)"
                     ),
                 })
@@ -868,6 +875,18 @@ class TcgdexAdapter(UpstreamAdapter):
                 backlog_pending_retries.append(local_id)
                 continue
 
+            holds = tcgdex_puller.identity_holds(local_id, card_stubs, existing_ids, ctx.existing_names)
+            canonical_numbers = [tcgdex_puller.miror_number(local_id, n) for n in local_numbers]
+            if len(set(canonical_numbers)) != len(canonical_numbers):
+                result.identity_reviews.append({"set_id": local_id, "reason": "canonical_collision",
+                                                "number": "*", "existing_id": ""})
+                continue
+            for number, (reason, target) in sorted(holds.items()):
+                result.identity_reviews.append({"set_id": local_id, "reason": reason,
+                                                "number": number, "existing_id": target})
+            if holds and not is_open_ended:
+                continue
+
             # Count scannable cards via TCGdex image OR Scrydex fallback mapping.
             # Only probe images for new post-horizon non-promo sets OR new card IDs in open-ended/reconciling sets.
             scannable_count = 0
@@ -881,11 +900,16 @@ class TcgdexAdapter(UpstreamAdapter):
                 if not isinstance(cstub, Mapping):
                     continue
                 raw_local = str(cstub.get("localId") or "").strip()
-                norm_num = tcgdex_puller.local_number(raw_local)
+                original = tcgdex_puller.local_number(raw_local)
+                if original in holds:
+                    continue
+                norm_num = tcgdex_puller.miror_number(local_id, raw_local)
                 cid = f"{local_id}-{norm_num}"
                 remote_cid = str(cstub.get("id") or "").strip()
                 raw_img = str(cstub.get("image") or "").strip()
                 if is_open_ended and cid in existing_ids:
+                    if original != norm_num:
+                        result.matched_aliases.setdefault(local_id, []).append(cid)
                     # Already published: retry missing fronts independently of card batching.
                     gap = ctx.missing_embeddings.get(cid)
                     if gap and gap["set_id"] == local_id and gap["name"] == cstub.get("name"):
@@ -959,7 +983,7 @@ class TcgdexAdapter(UpstreamAdapter):
             if count_ready and images_complete and len(card_stubs) > 0:
                 if scannable_count < ctx.min_full_set_cards:
                     new_ids = sorted(
-                        f"{local_id}-{tcgdex_puller.local_number(str(cstub.get('localId') or '').strip())}"
+                        f"{local_id}-{tcgdex_puller.miror_number(local_id, cstub.get('localId'))}"
                         for cstub in card_stubs
                         if isinstance(cstub, Mapping)
                     )
@@ -969,7 +993,7 @@ class TcgdexAdapter(UpstreamAdapter):
                         for cstub in card_stubs
                         if isinstance(cstub, Mapping)
                         and str(cstub.get("id") or "").strip()
-                        and f"{local_id}-{tcgdex_puller.local_number(str(cstub.get('localId') or '').strip())}" not in existing_ids
+                        and f"{local_id}-{tcgdex_puller.miror_number(local_id, cstub.get('localId'))}" not in existing_ids
                     )
                     if new_ids:
                         open_ended_candidates.append({
@@ -1035,7 +1059,7 @@ class TcgdexAdapter(UpstreamAdapter):
                     "coalesce_days": ctx.coalesce_days,
                     "min_promo_cards": ctx.min_promo_cards,
                     "reason": (
-                        f"coalescing_open_ended (new_cards={total_new_promo_cards}/{ctx.min_promo_cards}, "
+                        f"coalescing_open_ended (batch={total_new_promo_cards}/{ctx.min_promo_cards}, "
                         f"days={ctx.days_since_last_publish}/{ctx.coalesce_days}d)"
                     ),
                 })
@@ -1089,7 +1113,7 @@ def load_existing_set_counts(cache_dir: Path | None) -> dict[str, int]:
     return counts
 
 
-def load_existing_set_card_ids(cache_dir: Path | None) -> dict[str, frozenset[str]]:
+def load_existing_set_card_ids(cache_dir: Path | None, names: dict[str, str] | None = None) -> dict[str, frozenset[str]]:
     if cache_dir is None or not cache_dir.is_dir():
         return {}
     out: dict[str, frozenset[str]] = {}
@@ -1102,6 +1126,9 @@ def load_existing_set_card_ids(cache_dir: Path | None) -> dict[str, frozenset[st
                     for item in payload
                     if isinstance(item, Mapping) and item.get("id")
                 )
+                if names is not None:
+                    names.update({str(row["id"]).strip(): row["name"] for row in payload
+                                  if isinstance(row, Mapping) and row.get("id") and row.get("name")})
                 out[path.stem] = ids
         except (OSError, ValueError, json.JSONDecodeError):
             continue
@@ -1127,9 +1154,39 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--offline-fixtures", type=Path, default=None, help="JSON map of URL -> response for offline testing")
     parser.add_argument("--scryfall-bulk-cache", type=Path, default=None, help="Local cache path for Scryfall default-cards bulk JSON/JSON.gz")
     parser.add_argument("--scryfall-sets-cache", type=Path, default=None, help="Local cache path to write Scryfall /sets metadata JSON")
+    parser.add_argument("--summary", type=Path, help="Append the detection summary to a Markdown file")
     parser.add_argument("--output", type=Path, default=None, help="Write JSON detection report to path")
     parser.add_argument("--write-backlog", type=Path, default=None, help="Write updated pending_backlog.json to path")
     return parser.parse_args(argv)
+
+
+def detection_summary(report: Mapping[str, Any]) -> str:
+    """Keep batch thresholds distinct from individual set counts in Actions."""
+    ready, deferred = report["ready_sets"], report["deferred_sets"]
+    reviews = report.get("identity_reviews", [])
+    aliases = report.get("matched_aliases", {})
+    lines = [
+        f"### Upstream Detection: `{report['game']}`",
+        f"Ready: {len(ready)} | Deferred: {len(deferred)} | Candidate AMBER flags: {len(report['amber_reasons'])}",
+        f"Existing cards with recoverable artwork: {len(report.get('embedding_retries', {}))}",
+        f"Numbering aliases matched: {sum(map(len, aliases.values()))} | AMBER identity holds (excluded): {len(reviews)}",
+    ]
+    for sid, ids in sorted(aliases.items()):
+        lines.append(f"- `{sid}` — existing numbering aliases: {len(ids)}")
+    for item in reviews:
+        lines.append(f"- AMBER identity review `{item['set_id']}-{item['number']}` "
+                     f"({item['reason']}, {item['existing_id'] or 'set held'})")
+    for item in report["amber_reasons"]:
+        lines.append(f"- AMBER `{item.get('remote_set_id', '?')}` {item['reason']}")
+    for status, entries in (("READY", ready), ("DEFERRED", deferred)):
+        for entry in entries:
+            sid = entry.get("set_id", entry.get("remote_set_id", "?"))
+            count = entry.get("new_cards_count")
+            if count is None and status == "READY":
+                count = entry.get("scannable_cards", entry.get("card_count"))
+            additions = f" — {count} new" if count is not None else ""
+            lines.append(f"- {status} `{sid}`{additions} {entry.get('reason', '')}")
+    return "\n".join(lines) + "\n"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1145,11 +1202,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.pending_backlog and args.pending_backlog.is_file()
             else {}
         )
+        existing_names: dict[str, str] = {}
         ctx = DetectionContext(
             today=today,
             missing_embeddings=json.loads(args.missing_embeddings.read_bytes()) if args.missing_embeddings else {},
             existing_sets=load_existing_set_counts(args.cache_dir),
-            existing_card_ids=load_existing_set_card_ids(args.cache_dir),
+            existing_card_ids=load_existing_set_card_ids(args.cache_dir, existing_names if args.game == "pokemon" else None),
+            existing_names=existing_names,
             last_publish_date=last_pub,
             coalesce_days=max(1, args.coalesce_days),
             baseline_horizon=baseline_horizon,
@@ -1174,6 +1233,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 encoding="utf-8",
             )
         payload = result.to_dict()
+        if args.summary:
+            with args.summary.open("a", encoding="utf-8") as summary:
+                print(detection_summary(payload), file=summary)
         encoded = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)

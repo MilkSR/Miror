@@ -194,6 +194,55 @@ def local_number(value: Any) -> str:
     return raw
 
 
+# Reviewed exceptions from the published catalog. Never strip padding from
+# arbitrary prefixed numbers (TG01, SV001, SWSH001, etc.).
+_NUMBER_ALIASES = {
+    "ecard2": {f"H0{i}": f"H{i}" for i in range(1, 10)},
+    "ecard3": {f"H0{i}": f"H{i}" for i in range(1, 10)},
+    "bwp": {"BW04": "BW004", "BW05": "BW005"},
+}
+
+
+def miror_number(set_id: str, value: Any) -> str:
+    number = local_number(value)
+    return _NUMBER_ALIASES.get(set_id, {}).get(number, number)
+
+
+def identity_holds(set_id, stubs, existing, existing_names):
+    """Return raw local numbers requiring review. Never guess which variant
+    inherits a collection ID. Ordinary variants alongside their base are valid.
+    """
+    numbers = {local_number(row.get("localId")) for row in stubs if isinstance(row, Mapping)}
+    padded = {}
+    for cid in existing:
+        match = re.fullmatch(r"([A-Za-z]+)([0-9]+)", cid.removeprefix(set_id + "-"))
+        if match:
+            padded[(match[1], local_number(match[2]))] = cid
+    holds = {}
+    for row in stubs:
+        if not isinstance(row, Mapping):
+            continue
+        raw = local_number(row.get("localId"))
+        number = miror_number(set_id, raw)
+        cid = f"{set_id}-{number}"
+        if number != raw and cid in existing:
+            name = existing_names.get(cid)
+            if f"{set_id}-{raw}" in existing or not name or name != row.get("name"):
+                holds[raw] = ("alias_conflict", cid)
+            continue
+        if cid in existing:
+            continue
+        split = re.fullmatch(r"([0-9]+)[a-z]", raw)
+        if split and split[1] not in numbers and f"{set_id}-{split[1]}" in existing:
+            holds[raw] = ("split_variant", f"{set_id}-{split[1]}")
+        prefix = re.fullmatch(r"([A-Za-z]+)([0-9]+)", number)
+        if prefix:
+            other = padded.get((prefix[1], local_number(prefix[2])))
+            if other:
+                holds[raw] = ("unreviewed_padding", other)
+    return holds
+
+
 def natural_key(value: Any) -> tuple[tuple[int, Any], ...]:
     parts = re.split(r"(\d+)", str(value or ""))
     return tuple((0, int(part)) if part.isdigit() else (1, part.casefold()) for part in parts)
@@ -1548,7 +1597,7 @@ def convert_card(
     deck_set_abbrev_map: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     remote_card_id = str(card.get("id") or "").strip()
-    number = local_number(card.get("localId"))
+    number = miror_number(local_set_id, card.get("localId"))
     if not remote_card_id or not number:
         raise PullError(f"Card is missing id/localId: {card!r}")
     card_id = f"{local_set_id}-{number}"
@@ -2153,6 +2202,12 @@ def run(args: argparse.Namespace) -> int:
     card_stubs = set_data.get("cards")
     if not isinstance(card_stubs, list) or not card_stubs:
         raise PullError(f"Set {remote_set_id!r} contains no card list")
+    holds = identity_holds(
+        local_set_id, card_stubs, previous_cards_by_id,
+        {cid: row.get("name") for cid, row in previous_cards_by_id.items()},
+    )
+    stub_numbers = {stub.get("id"): local_number(stub.get("localId"))
+                    for stub in card_stubs if isinstance(stub, Mapping)}
     prefix = args.include_local_id_prefix
     if prefix:
         card_stubs = [stub for stub in card_stubs if str(stub.get("localId") or "").casefold().startswith(prefix.casefold())]
@@ -2207,6 +2262,13 @@ def run(args: argparse.Namespace) -> int:
             raise PullError(
                 f"Card response id mismatch: expected {expected_remote_id!r}, received {raw.get('id')!r}"
             )
+        raw_number = local_number(raw.get("localId"))
+        if raw_number != stub_numbers[expected_remote_id] or raw_number in holds:
+            raise PullError(f"Card identity requires manual review: {expected_remote_id!r}")
+        canonical = f"{local_set_id}-{miror_number(local_set_id, raw_number)}"
+        if (miror_number(local_set_id, raw_number) != raw_number and canonical in previous_cards_by_id
+                and previous_cards_by_id[canonical].get("name") != raw.get("name")):
+            raise PullError(f"Alias name mismatch for {canonical!r}")
         legacy = convert_card(
             raw,
             set_data,
