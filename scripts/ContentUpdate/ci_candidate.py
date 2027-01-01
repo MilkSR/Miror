@@ -57,6 +57,12 @@ def stage(build_root, candidate, detection, game, version):
         "amber_reasons": report["amber_reasons"],
         "batch_only": all(item.get("is_open_ended") for item in report["ready_sets"]),
     }
+    from detect_upstream_updates import VOLUME_REASON
+    if any(item.get("reason") == VOLUME_REASON for item in report["ready_sets"]):
+        meta["volume_eligible_ids"] = sorted({
+            cid for item in report["ready_sets"] for cid in item["volume_eligible_ids"]
+            if cid in item["new_card_ids"]
+        })
     (candidate / "candidate_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
@@ -82,14 +88,32 @@ def verify(candidate, baseline_dir, game, version, verdict, digest):
     # Detection can require review, never override a verifier failure.
     for reason in meta["amber_reasons"]:
         args.append("--amber-flag=" + json.dumps(reason, sort_keys=True))
-    rc = verifier.main(args)
-    result = json.loads(verdict.read_bytes())
+    # The workflow can inspect the verdict after a failed process. Never
+    # expose an intermediate GREEN before the materialized batch is checked.
+    intermediate = verdict.with_suffix(".checking.json")
+    args[args.index("--verdict-json") + 1] = str(intermediate)
+    verdict.unlink(missing_ok=True)
+    try:
+        rc = verifier.main(args)
+        result = json.loads(intermediate.read_bytes())
+    finally:
+        intermediate.unlink(missing_ok=True)
     if rc and result["verdict"] != "RED":
         raise ValueError("Verifier failed without a RED verdict")
     # Count actual new database identities against the verified baseline. Preserve
     # full-set piggybacking and compatibility with pending pre-marker bundles.
     if result["verdict"] in ("GREEN", "AMBER"):
-        from detect_upstream_updates import DEFAULT_MIN_PROMO_BATCH_CARDS
+        from detect_upstream_updates import DEFAULT_MIN_PROMO_BATCH_CARDS, VOLUME_THRESHOLD
+        if "volume_eligible_ids" in meta:
+            # A detector count alone is insufficient: the builder can quarantine
+            # unscannable rows. Only count qualifying IDs actually added.
+            before = verifier.read_db(baseline_dir / "cards.db", "volume baseline")
+            after = verifier.read_db(candidate / "unsigned-release/cards.db", "volume candidate")
+            eligible = len((after.ids - before.ids).intersection(meta["volume_eligible_ids"]))
+            if eligible < VOLUME_THRESHOLD:
+                result["verdict"] = "RED"
+                result["reasons"].append(f"Only {eligible} qualifying additions; expected >= {VOLUME_THRESHOLD}")
+                rc = 1
         minimum = DEFAULT_MIN_PROMO_BATCH_CARDS if meta.get("batch_only") else 1
         if result["new_cards"] < minimum:
             result["verdict"] = "RED"

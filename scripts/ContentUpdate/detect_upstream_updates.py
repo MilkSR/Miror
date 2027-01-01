@@ -57,6 +57,9 @@ import pull_tcgdex_set as tcgdex_puller  # noqa: E402
 
 DEFAULT_REGISTRY_PATH = SCRIPT_DIR / "data" / "pack_identity_registry.json"
 DEFAULT_COALESCE_DAYS = 14
+VOLUME_THRESHOLD = 50
+VOLUME_REASON = "volume_50_after_72h"
+VOLUME_COOLDOWN = dt.timedelta(hours=72)
 DEFAULT_BASELINE_HORIZON = "2026-10-01"
 DEFAULT_MIN_FULL_SET_CARDS = 15
 DEFAULT_MIN_PROMO_BATCH_CARDS = 8
@@ -319,6 +322,22 @@ class DetectionContext:
     scryfall_bulk_cache: Path | None = None
     scryfall_sets_cache: Path | None = None
     use_scryfall_bulk: bool = True
+    gallery_only: Mapping[str, str] = field(default_factory=dict)
+    last_publish_at: dt.datetime | None = None
+    now: dt.datetime | None = None
+
+    def batch_reason(self, full: bool, total: int, eligible: int) -> str | None:
+        if full:
+            return "piggyback_on_full_set"
+        if self.days_since_last_publish >= self.coalesce_days and total >= self.min_promo_cards:
+            return f"coalesce_window_{self.coalesce_days}d"
+        # Never infer 72 elapsed hours from a change of calendar date.
+        if (eligible >= max(VOLUME_THRESHOLD, self.min_promo_cards)
+                and self.now and self.last_publish_at
+                and self.now.tzinfo and self.last_publish_at.tzinfo
+                and self.now - self.last_publish_at >= VOLUME_COOLDOWN):
+            return VOLUME_REASON
+        return None
 
     @property
     def days_since_last_publish(self) -> int:
@@ -337,6 +356,7 @@ class DetectionResult:
     # These rows are excluded before staging. Candidate AMBER flags must not
     # turn unrelated GREEN additions into manual releases.
     identity_reviews: list[dict[str, str]] = field(default_factory=list)
+    gallery_repairs: list[str] = field(default_factory=list)
     matched_aliases: dict[str, list[str]] = field(default_factory=dict)
     embedding_retries: dict[str, str] = field(default_factory=dict)
     backlog_updates: dict[str, Any] = field(default_factory=dict)
@@ -351,6 +371,7 @@ class DetectionResult:
             "amber_reasons": self.amber_reasons,
             "identity_reviews": self.identity_reviews,
             "matched_aliases": self.matched_aliases,
+            "gallery_repairs": self.gallery_repairs,
             "embedding_retries": self.embedding_retries,
             "backlog_updates": self.backlog_updates,
         }
@@ -366,6 +387,14 @@ class UpstreamAdapter(abc.ABC):
         fetch_json: Callable[[str], Any],
     ) -> DetectionResult:
         """Inspect upstream metadata and classify sets under Full-Set Readiness Policy."""
+
+
+def volume_eligible_mtg(card: Mapping[str, Any], set_type: str) -> bool:
+    # Missing size/layout data must not accelerate a release.
+    layout = str(card.get("layout") or "").lower()
+    return (card.get("oversized") is False and bool(layout) and "token" not in layout
+            and set_type != "token" and card.get("set_type") != "token"
+            and "token" not in str(card.get("type_line") or "").lower().split())
 
 
 class ScryfallAdapter(UpstreamAdapter):
@@ -387,6 +416,10 @@ class ScryfallAdapter(UpstreamAdapter):
             # Keep only lightweight fields needed for readiness evaluation
             grouped[sc].append({
                 "collector_number": card.get("collector_number"),
+                "oversized": card.get("oversized"),
+                "layout": card.get("layout"),
+                "type_line": card.get("type_line"),
+                "set_type": card.get("set_type"),
                 "name": card.get("name"),
                 "released_at": card.get("released_at"),
                 "image_status": card.get("image_status"),
@@ -427,6 +460,10 @@ class ScryfallAdapter(UpstreamAdapter):
                 if sc:
                     grouped[sc].append({
                         "collector_number": card.get("collector_number"),
+                        "oversized": card.get("oversized"),
+                        "layout": card.get("layout"),
+                        "type_line": card.get("type_line"),
+                        "set_type": card.get("set_type"),
                         "name": card.get("name"),
                         "released_at": card.get("released_at"),
                         "image_status": card.get("image_status"),
@@ -485,6 +522,7 @@ class ScryfallAdapter(UpstreamAdapter):
             raise DetectorError("Scryfall /sets response did not contain a list")
 
         bulk_cards_by_set = self._load_bulk_cards_by_set(ctx, fetch_json)
+        volume_ids: set[str] = set()
 
         ready_full_sets: list[dict[str, Any]] = []
         open_ended_candidates: list[dict[str, Any]] = []
@@ -555,6 +593,10 @@ class ScryfallAdapter(UpstreamAdapter):
                 continue
 
             # Reconcile late-added cards in already-shipped post-horizon non-promo sets.
+            volume_ids.update(
+                f"mtg:{code}-{number}" for card, number in zip(cards, numbers)
+                if volume_eligible_mtg(card, set_type)
+            )
             if code in ctx.existing_sets and not is_open_ended:
                 if bulk_cards_by_set is not None and (released_at is None or released_at >= ctx.baseline_horizon):
                     new_ids = sorted(
@@ -698,18 +740,22 @@ class ScryfallAdapter(UpstreamAdapter):
 
         result.ready_sets.extend(ready_full_sets)
 
-        # Open-ended promo/token sets: flush only with a ready full set OR (>= coalesce_days AND >= min_promo_cards).
-        total_new_promo_cards = sum(int(c.get("new_cards_count") or 0) for c in open_ended_candidates)
-        can_flush_open_ended = bool(ready_full_sets) or (
-            ctx.days_since_last_publish >= ctx.coalesce_days and total_new_promo_cards >= ctx.min_promo_cards
+        eligible_ids = volume_ids.intersection(
+            cid for cand in open_ended_candidates for cid in cand["new_card_ids"]
         )
+        eligible = len(eligible_ids)
+        total_new_promo_cards = sum(int(c.get("new_cards_count") or 0) for c in open_ended_candidates)
+        reason = ctx.batch_reason(bool(ready_full_sets), total_new_promo_cards, eligible)
         for cand in open_ended_candidates:
-            if can_flush_open_ended:
+            cand["volume_eligible_batch"] = eligible
+            if reason == VOLUME_REASON:
+                cand["volume_eligible_ids"] = sorted(eligible_ids.intersection(cand["new_card_ids"]))
+            if reason:
                 result.ready_sets.append({
                     **cand,
                     "filter_released_le": ctx.today.isoformat(),
                     "require_images": True,
-                    "reason": "piggyback_on_full_set" if ready_full_sets else f"coalesce_window_{ctx.coalesce_days}d",
+                    "reason": reason,
                 })
             else:
                 result.deferred_sets.append({
@@ -921,6 +967,17 @@ class TcgdexAdapter(UpstreamAdapter):
                             result.embedding_retries[cid] = raw_img
                     scannable_count += 1
                     continue
+                if cid in ctx.gallery_only and is_open_ended:
+                    identity = {"id": cid, "number": norm_num, "name": cstub.get("name")}
+                    if not tcgdex_puller.matches_gallery_front(ctx.gallery_only[cid], identity):
+                        result.identity_reviews.append({"set_id": local_id, "number": norm_num,
+                                                        "reason": "gallery_name_conflict", "existing_id": cid})
+                        continue
+                    result.gallery_repairs.append(cid)
+                    new_promo_ids.append(cid)
+                    new_remote_ids.append(remote_cid)
+                    scannable_count += 1
+                    continue
                 has_tcgdex_img = bool(
                     raw_img
                     and (
@@ -1042,15 +1099,18 @@ class TcgdexAdapter(UpstreamAdapter):
 
         result.ready_sets.extend(ready_full_sets)
 
+        eligible_ids = {cid for cand in open_ended_candidates for cid in cand["new_card_ids"]}
+        eligible = len(eligible_ids)
         total_new_promo_cards = sum(int(c.get("new_cards_count") or 0) for c in open_ended_candidates)
-        can_flush_open_ended = bool(ready_full_sets) or (
-            ctx.days_since_last_publish >= ctx.coalesce_days and total_new_promo_cards >= ctx.min_promo_cards
-        )
+        reason = ctx.batch_reason(bool(ready_full_sets), total_new_promo_cards, eligible)
         for cand in open_ended_candidates:
-            if can_flush_open_ended:
+            cand["volume_eligible_batch"] = eligible
+            if reason == VOLUME_REASON:
+                cand["volume_eligible_ids"] = sorted(eligible_ids.intersection(cand["new_card_ids"]))
+            if reason:
                 result.ready_sets.append({
                     **cand,
-                    "reason": "piggyback_on_full_set" if ready_full_sets else f"coalesce_window_{ctx.coalesce_days}d",
+                    "reason": reason,
                 })
             else:
                 result.deferred_sets.append({
@@ -1142,10 +1202,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--game", required=True, choices=sorted(ADAPTER_REGISTRY), help="Target game pack id")
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY_PATH, help="Path to pack_identity_registry.json")
+    parser.add_argument("--gallery-only", type=Path)
     parser.add_argument("--missing-embeddings", type=Path)
     parser.add_argument("--cache-dir", type=Path, default=None, help="Existing local _cache dir for card counts")
     parser.add_argument("--pending-backlog", type=Path, default=None, help="Path to pending_backlog.json")
-    parser.add_argument("--last-publish-date", default=None, help="ISO date YYYY-MM-DD of last published pack")
+    parser.add_argument("--last-publish-date", default=None, help="Last publication ISO timestamp (timezone required for expedited batches)")
     parser.add_argument("--today", default=None, help="Override current ISO date YYYY-MM-DD (for deterministic runs)")
     parser.add_argument("--coalesce-days", type=int, default=DEFAULT_COALESCE_DAYS)
     parser.add_argument("--baseline-horizon", default=DEFAULT_BASELINE_HORIZON, help="Skip unshipped non-promo sets released before YYYY-MM-DD")
@@ -1171,6 +1232,13 @@ def detection_summary(report: Mapping[str, Any]) -> str:
         f"Existing cards with recoverable artwork: {len(report.get('embedding_retries', {}))}",
         f"Numbering aliases matched: {sum(map(len, aliases.values()))} | AMBER identity holds (excluded): {len(reviews)}",
     ]
+    repairs = report.get("gallery_repairs", [])
+    if repairs:
+        lines.append("DB repairs reusing existing gallery rows: " + ", ".join(repairs))
+    batch = next((e for e in ready + deferred if "volume_eligible_batch" in e), None)
+    if batch:
+        lines.append(f"Expedited batch: {batch['volume_eligible_batch']}/{VOLUME_THRESHOLD} eligible "
+                     f"({VOLUME_COOLDOWN // dt.timedelta(hours=1)}h cooldown)")
     for sid, ids in sorted(aliases.items()):
         lines.append(f"- `{sid}` — existing numbering aliases: {len(ids)}")
     for item in reviews:
@@ -1193,8 +1261,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         adapter = ADAPTER_REGISTRY[args.game]()
-        today = parse_iso_date(args.today) or dt.date.today()
+        now = dt.datetime.now(dt.timezone.utc)
+        if args.today:
+            now = dt.datetime.fromisoformat(args.today)
+            if not now.tzinfo:
+                now = now.replace(tzinfo=dt.timezone.utc)
+        now = now.astimezone(dt.timezone.utc)
+        today = now.date()
         last_pub = parse_iso_date(args.last_publish_date)
+        published = dt.datetime.fromisoformat(args.last_publish_date) if args.last_publish_date else None
+        if published and published.tzinfo:
+            published = published.astimezone(dt.timezone.utc)
+            last_pub = published.date()
         baseline_horizon = parse_iso_date(args.baseline_horizon) or dt.date.fromisoformat(DEFAULT_BASELINE_HORIZON)
         registry = tcgdex_puller.load_pack_registry(args.registry) if args.registry and args.registry.is_file() else {}
         backlog = (
@@ -1209,7 +1287,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             existing_sets=load_existing_set_counts(args.cache_dir),
             existing_card_ids=load_existing_set_card_ids(args.cache_dir, existing_names if args.game == "pokemon" else None),
             existing_names=existing_names,
-            last_publish_date=last_pub,
+            last_publish_date=last_pub, last_publish_at=published, now=now,
+            gallery_only=json.loads(args.gallery_only.read_bytes()) if args.gallery_only else {},
             coalesce_days=max(1, args.coalesce_days),
             baseline_horizon=baseline_horizon,
             min_full_set_cards=max(1, args.min_full_set_cards),

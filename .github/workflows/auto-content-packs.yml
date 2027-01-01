@@ -158,12 +158,12 @@ jobs:
               if [ -f "/tmp/staging/state/${g}/pack_identity_registry.json" ]; then
                 REG_PATH="/tmp/staging/state/${g}/pack_identity_registry.json"
               fi
-              EXTRA_ARGS="--cache-dir /tmp/staging/state/${g}/published-cache --missing-embeddings /tmp/staging/state/${g}/missing-embeddings.json"
+              EXTRA_ARGS="--gallery-only /tmp/staging/state/${g}/gallery-only.json --cache-dir /tmp/staging/state/${g}/published-cache --missing-embeddings /tmp/staging/state/${g}/missing-embeddings.json"
               if [ -f "/tmp/staging/state/${g}/pending_backlog.json" ]; then
                 EXTRA_ARGS="$EXTRA_ARGS --pending-backlog /tmp/staging/state/${g}/pending_backlog.json"
               fi
               if [ -f "/tmp/builder-state/${g}/latest.json" ]; then
-                LAST_PUB="$(python -c "import json; d=json.load(open('/tmp/builder-state/${g}/latest.json')); print(str(d.get('updatedAt',''))[:10])")"
+                LAST_PUB="$(python -c "import json; d=json.load(open('/tmp/builder-state/${g}/latest.json')); print(str(d.get('updatedAt') or ''))")"
                 if [ -n "$LAST_PUB" ]; then
                   EXTRA_ARGS="$EXTRA_ARGS --last-publish-date $LAST_PUB"
                 fi
@@ -301,6 +301,7 @@ jobs:
                   '--update-set-map',
                   '--data-root', data_root,
                   '--aggregate-only',
+                  '--gallery-only', '/tmp/staging/state/pokemon/gallery-only.json',
               ]
               if s.get('is_open_ended'):
                   ids = s.get('new_remote_card_ids') or []
@@ -312,11 +313,15 @@ jobs:
           sys.path.insert(0, 'scripts/ContentUpdate')
           from pathlib import Path
           from publisher_inventory import recover_images
+          recovered_ids = []
           recovered = recover_images(
               Path(data_root), json.loads(Path('/tmp/staging/state/pokemon/missing-embeddings.json').read_bytes()),
-              d.get('embedding_retries', {}), json.loads(Path('/tmp/work-registry.json').read_bytes()),
+              d.get('embedding_retries', {}), json.loads(Path('/tmp/work-registry.json').read_bytes()), recovered_ids=recovered_ids,
           )
           Path('/tmp/recovered-sets.txt').write_text(' '.join(recovered))
+          selected = {cid for entry in d['ready_sets'] for cid in entry.get('new_card_ids', [])}
+          repairs = sorted(selected.intersection(d.get('gallery_repairs', [])))
+          Path('/tmp/pokemon-repairs.json').write_text(json.dumps([repairs, recovered_ids]))
           PY
                 for sid in $(cat /tmp/recovered-sets.txt); do
                   LOCAL_SET_ARGS="$LOCAL_SET_ARGS --embedding-set $sid"
@@ -357,6 +362,14 @@ jobs:
                   --write-artwork-feature-cache "${CANDIDATE_OUT}/state_update/artwork-feats-v${G_NEXT_VER}.npz" \
                   $FEATS_ARG \
                   $LOCAL_SET_ARGS
+                python - "$BUILD_OUT/pokemon-v${G_NEXT_VER}/release" <<'PY'
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts/ContentUpdate')
+          from publisher_inventory import verify_repairs
+          reused, recovered = json.loads(Path('/tmp/pokemon-repairs.json').read_bytes())
+          verify_repairs(Path('/tmp/baseline/pokemon'), Path(sys.argv[1]), set(reused), set(recovered))
+          PY
                 cp -a /tmp/work-registry.json "${CANDIDATE_OUT}/state_update/pack_identity_registry.json"
               elif [ "$GAME" = "mtg" ]; then
                 SET_CODE_ARGS=""

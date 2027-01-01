@@ -1724,6 +1724,14 @@ def card_filename(card: Mapping[str, Any]) -> str:
     return sanitize_filename(f"{card.get('number')}_{card.get('name')}_{card.get('id')}") + ".json"
 
 
+def matches_gallery_front(row: str, card: Mapping[str, Any]) -> bool:
+    """Bind a DB repair to the signed front's set, number, name and exact ID."""
+    sid = str(card["id"]).split("-", 1)[0]
+    path = Path(row)
+    return (len(path.parts) == 3 and path.parts[0].startswith(sid + "_")
+            and path.parent.name == "images" and path.stem == Path(card_filename(card)).stem)
+
+
 def image_filename_for_card(card_path: Path) -> str:
     return f"{card_path.stem}.png"
 
@@ -2068,6 +2076,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         description="Pull one TCGdex set into Miror's canonical card/image/cache layout.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    parser.add_argument("--gallery-only", type=Path, help="Signed baseline front rows lacking DB entries (aggregate-only)")
     parser.add_argument("--set-id", required=True, help="TCGdex remote id, or an existing local id from set_id_map.json")
     parser.add_argument("--local-set-id", help="Explicit Miror set id (required when a remote id maps to multiple local subsets)")
     parser.add_argument("--data-root", type=Path, default=DEFAULT_DATA_ROOT, help="Folder containing set folders and _cache")
@@ -2141,6 +2150,11 @@ def run(args: argparse.Namespace) -> int:
     deck_set_abbrev_map = dict(registry.get("deck_set_abbrev_map") or {})
     scrydex_aliases = dict(registry.get("scrydex_aliases") or {})
     aggregate_only = bool(getattr(args, "aggregate_only", False))
+    gallery_only = {}
+    if getattr(args, "gallery_only", None):
+        if not aggregate_only:
+            raise PullError("--gallery-only requires --aggregate-only")
+        gallery_only = load_json(args.gallery_only)
     local_set_id, remote_set_id = resolve_set_ids(args.set_id, args.local_set_id, set_map)
     aggregate_path = data_root / "_cache" / f"{local_set_id}.json"
     previous_cards: list[Mapping[str, Any]] = []
@@ -2348,6 +2362,11 @@ def run(args: argparse.Namespace) -> int:
 
     def ensure_image(card: PulledCard) -> tuple[str, bool, dict[str, Any] | None, tuple[str, str] | None]:
         cid = str(card.legacy["id"])
+        if cid in gallery_only:
+            if cid in previous_cards_by_id or not matches_gallery_front(gallery_only[cid], card.legacy):
+                raise PullError(f"Signed gallery identity conflict: {cid}")
+            # Headless append consumes this exact front from its immutable prefix.
+            return cid, True, None, None
         prev_card = previous_cards_by_id.get(cid)
         prev_imgs = prev_card.get("images") if isinstance(prev_card, Mapping) else None
         prev_has_url = bool(isinstance(prev_imgs, Mapping) and (prev_imgs.get("large") or prev_imgs.get("small")))
