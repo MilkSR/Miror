@@ -1057,7 +1057,7 @@
 
   function validCatalog(next) {
     const string = value => typeof value === 'string'
-    if (!Number.isSafeInteger(next?.contentVersion) || next.contentVersion < db.contentVersion ||
+    if (!Number.isSafeInteger(next?.contentVersion) || next.contentVersion < 1 ||
         !record(next.cards) || !record(next.sets) || !record(next.setIdMap) ||
         !Array.isArray(next.imagePrefixes)) return false
     const image = value => string(value) ||
@@ -1080,7 +1080,7 @@
       if (!response.ok) return false
       const next = await response.json()
       if (!validCatalog(next)) return false
-      if (next.contentVersion === db.contentVersion) return true
+      if (next.contentVersion <= db.contentVersion) return true
       // Preserve older IDs with their original image URLs, never their prefix indices.
       for (const [id, row] of Object.entries(db.cards)) {
         if (!own(next.cards,id)) {
@@ -1105,10 +1105,22 @@
 
   async function catalog() {
     if (db) return db
-    if (!loading) loading = fetch(catalogURL).then(response => {
+    if (!loading) loading = (async () => {
+      const delivery = globalThis.MirorDualOrigin
+      if (delivery?.buildCatalogUrls && delivery.fetchJsonWithFallback) {
+        const urls = delivery.buildCatalogUrls(delivery.DEFAULT_ORIGINS, catalogURL)
+        const result = await delivery.fetchJsonWithFallback(urls, {
+          attemptsPerOrigin: 2, timeoutMs: 12000, cache: 'default', validate: validCatalog
+        })
+        if (!result) throw Error('catalog')
+        return result.data
+      }
+      const response = await fetch(catalogURL)
       if (!response.ok) throw Error('catalog')
-      return response.json()
-    })
+      const next = await response.json()
+      if (!validCatalog(next)) throw Error('catalog')
+      return next
+    })()
     try {
       db = await loading
       return db

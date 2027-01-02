@@ -51,10 +51,16 @@ def stage(build_root, candidate, detection, game, version):
     index = Path("index-build/master_index_v3_build.json")
     (candidate / index.parent).mkdir()
     shutil.copyfile(built / index, candidate / index)
+    ready_keys = {item[key] for item in report["ready_sets"]
+                  for key in ("set_id", "remote_set_id") if item.get(key)}
     meta = {
         "game": game, "baseline_version": version, "next_version": version + 1,
         "ready_set_ids": [item["set_id"] for item in report["ready_sets"]],
-        "amber_reasons": report["amber_reasons"],
+        "amber_reasons": [
+            r for r in report["amber_reasons"]
+            if not (isinstance(r, dict) and r.get("excluded_from_candidate")
+                    and r.get("set_id") not in ready_keys and r.get("remote_set_id") not in ready_keys)
+        ],
         "batch_only": all(item.get("is_open_ended") for item in report["ready_sets"]),
     }
     from detect_upstream_updates import VOLUME_REASON

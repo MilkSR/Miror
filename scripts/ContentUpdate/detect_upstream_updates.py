@@ -904,9 +904,11 @@ class TcgdexAdapter(UpstreamAdapter):
             if not is_mapped and (_IRREGULAR_SET_ID_RE.search(remote_id) or _IRREGULAR_SET_ID_RE.search(local_id)):
                 result.amber_reasons.append({
                     "remote_set_id": remote_id,
+                    "excluded_from_candidate": True,
                     "reason": "unmapped_hyphenated_set_id_requires_human_registry_entry",
                     "name": str(detail.get("name") or remote_id),
                 })
+                backlog_pending_retries.append(local_id)
                 continue
 
             # Match the puller's remote IDs and the database's normalized local IDs.
@@ -1048,8 +1050,10 @@ class TcgdexAdapter(UpstreamAdapter):
                         "remote_set_id": remote_id,
                         "set_id": local_id,
                         "name": str(detail.get("name") or local_id),
+                        "excluded_from_candidate": True,
                         "reason": "zero_official_count_set_requires_review",
                     })
+                    backlog_pending_retries.append(local_id)
                     continue
                 reasons: list[str] = []
                 if not release_ready:

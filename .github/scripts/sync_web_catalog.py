@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Publish the web catalog from an authenticated Miror content release.
 
-Run with Python 3.10+ and either cryptography or OpenSSL. To bootstrap, pass
---set-id-map PATH. Later runs reuse the map in the published catalog.
+Run with Python 3.10+ and either cryptography or OpenSSL. The signed database can
+bootstrap the set ID map. Use --set-id-map PATH to supply an explicit seed.
 """
 
 import argparse
 import base64
 import gzip
+import zlib
+from http.client import HTTPException
 import hashlib
 import json
 import os
@@ -262,7 +264,8 @@ def download_pack_release(manifest_path, dest, pack_id="pokemon"):
                     raise ValueError(f"Digest mismatch for {name} from {url}")
                 last_error = None
                 break
-            except (OSError, ValueError, EOFError) as exc:
+            except (OSError, HTTPException, ValueError, EOFError, zlib.error) as exc:
+                target.unlink(missing_ok=True)
                 last_error = exc
         if last_error is not None:
             raise ValueError(f"Failed to download verified {tag}/{name}: {last_error}")
@@ -701,6 +704,85 @@ def verify_catalog(db, catalog):
     print("Price fields:", dict(sorted(found.items())))
 
 
+def valid_mapping(value):
+    return isinstance(value, dict) and bool(value) and all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+
+
+def _valid_catalog_image(value):
+    return isinstance(value, str) or (type(value) is int and value >= 0)
+
+
+def is_valid_catalog_doc(doc):
+    if not (
+        isinstance(doc, dict)
+        and type(doc.get("contentVersion")) is int
+        and doc["contentVersion"] > 0
+        and doc.get("priceScale") == 100
+        and doc.get("priceKeys") == PRICE_KEYS
+        and isinstance(doc.get("imagePrefixes"), list)
+        and valid_mapping(doc.get("setIdMap"))
+        and all(isinstance(doc.get(key), dict) and doc[key] for key in ("sets", "cards"))
+    ):
+        return False
+    if not all(
+        isinstance(p, list) and len(p) >= 3 and isinstance(p[0], str)
+        and type(p[1]) is int and 0 <= p[1] <= 32 and isinstance(p[2], str)
+        for p in doc["imagePrefixes"]
+    ):
+        return False
+    if not all(
+        isinstance(s, list) and len(s) >= 2 and isinstance(s[0], str) and isinstance(s[1], str)
+        for s in doc["sets"].values()
+    ):
+        return False
+    if not all(
+        isinstance(c, list) and len(c) >= 7
+        and isinstance(c[0], str) and isinstance(c[1], str) and isinstance(c[2], str)
+        and type(c[3]) is int and _valid_catalog_image(c[4]) and _valid_catalog_image(c[5])
+        and isinstance(c[6], dict)
+        for c in doc["cards"].values()
+    ):
+        return False
+    return True
+
+
+def read_optional_json(path):
+    try:
+        return json.loads(path.read_bytes())
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def reconcile_changelogs(manifest, directory):
+    directory = Path(directory)
+    index = directory / "README.md"
+    for game, pack in manifest["packs"].items():
+        tag = pack.get("tag") or f"{game}-v{pack['version']}"
+        parse_pack_tag(tag, expected_pack_id=game)
+        page = directory / f"{tag}.md"
+        bullet = f"- [{tag}]({tag}.md)"
+        text = index.read_text(encoding="utf-8") if index.is_file() else "# Content Pack Changelogs\n\n"
+        if page.is_file() and bullet in text.splitlines():
+            continue
+        try:
+            with urlopen(Request(f"{RELEASES}/tags/{tag}", headers={"Accept": "application/vnd.github+json"}),
+                         timeout=30) as response:
+                release = json.load(response)
+        except (OSError, HTTPException, ValueError) as exc:
+            print(f"Skipping changelog for {tag}: {exc}")
+            continue
+        body = release.get("body")
+        if not isinstance(body, str) or not body.strip() or not any(
+                asset.get("name") == f"{tag}.json" for asset in release.get("assets", [])):
+            continue
+        directory.mkdir(parents=True, exist_ok=True)
+        if not page.exists():
+            page.write_text(body.rstrip() + "\n", encoding="utf-8")
+        if bullet not in text.splitlines():
+            index.write_text(text + ("" if text.endswith("\n") else "\n") + bullet + "\n", encoding="utf-8")
+
+
 def generate(database_path: Path, set_id_map: dict, version: int, tag: str) -> bytes:
     """Generate the static bundle. Always compare serialized data with the DB."""
     uri = database_path.resolve().as_uri() + "?mode=ro&immutable=1"
@@ -709,7 +791,9 @@ def generate(database_path: Path, set_id_map: dict, version: int, tag: str) -> b
         db.execute("PRAGMA query_only=ON")
         db.execute("PRAGMA temp_store=MEMORY")
         db_map = read_content_meta_set_id_map(db)
-        effective_map = {**set_id_map, **db_map} if db_map else set_id_map
+        effective_map = {**(set_id_map if isinstance(set_id_map, dict) else {}), **(db_map or {})}
+        if not valid_mapping(effective_map):
+            raise ValueError("A valid set ID map is required to bootstrap the catalog")
         catalog = build_catalog(db, effective_map, version, tag)
         encoded = json.dumps(catalog, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         data = encoded.replace("\u2014", "\\u2014").encode("utf-8")
@@ -724,12 +808,24 @@ def main():
     parser.add_argument("--pack-release-dir", type=Path, help="Optional local signed pokemon-vN release directory")
     parser.add_argument("--set-id-map", type=Path, help="Optional JSON map to seed the catalog")
     parser.add_argument("--output", type=Path, default=OUTPUT, help="Output catalog.json path")
+    parser.add_argument("--reconcile-changelogs", type=Path)
     args = parser.parse_args()
     output_path = args.output
-    previous = json.loads(output_path.read_bytes()) if output_path.exists() else {}
-    mapping = (json.loads(args.set_id_map.read_bytes()) if args.set_id_map else previous.get("setIdMap"))
-    if not isinstance(mapping, dict) or not mapping or not all(isinstance(v, str) for v in mapping.values()):
-        raise ValueError("A valid --set-id-map is required to bootstrap the catalog")
+    previous = read_optional_json(output_path)
+    previous_valid = is_valid_catalog_doc(previous)
+    if args.set_id_map:
+        mapping = json.loads(args.set_id_map.read_bytes())
+    elif previous_valid:
+        mapping = previous["setIdMap"]
+    else:
+        root = Path(__file__).resolve().parents[2]
+        registry = root / "scripts/ContentUpdate/data/pack_identity_registry.json"
+        if root.name == "miror_web_mirror":
+            registry = root.parent / "data/pack_identity_registry.json"
+        seed = read_optional_json(registry)
+        mapping = seed.get("set_id_map", {}) if isinstance(seed, dict) else {}
+    if args.packs_manifest and args.reconcile_changelogs:
+        reconcile_changelogs(json.loads(args.packs_manifest.read_bytes()), args.reconcile_changelogs)
 
     with tempfile.TemporaryDirectory(prefix="miror-content-") as temp:
         folder = Path(temp)
@@ -752,7 +848,7 @@ def main():
             tag = download_release(args.tag, folder)
             version = content_version(tag)
             verify_release(folder, version)
-        if version < previous.get("contentVersion", 0):
+        if previous_valid and version < previous.get("contentVersion", 0):
             print(f"Keeping newer catalog v{previous['contentVersion']}")
             return
         data = generate(folder / FILES[0], mapping, version, tag)

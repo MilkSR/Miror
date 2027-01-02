@@ -48,19 +48,23 @@ jobs:
           if ! curl -fsSL "$LIVE_PACKS_MANIFEST_URL" -o /tmp/packs-manifest.json; then
             curl -fsSL "$FALLBACK_PACKS_MANIFEST_URL" -o /tmp/packs-manifest.json
           fi
-          NEED_SYNC="$(python3 -c "
-          import json, pathlib
-          manifest = json.loads(pathlib.Path('/tmp/packs-manifest.json').read_text(encoding='utf-8'))
-          live_ver = int(((manifest.get('packs') or {}).get('pokemon') or {}).get('version') or 0)
-          cat_path = pathlib.Path('docs/s/catalog.json')
-          cur_ver = 0
-          if cat_path.is_file():
-              try:
-                  cur_ver = int(json.loads(cat_path.read_text(encoding='utf-8')).get('contentVersion') or 0)
-              except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
-                  cur_ver = 0
-          print('true' if live_ver > 0 and cur_ver < live_ver else 'false')
-          ")"
+          NEED_SYNC="$(PYTHONPATH=.github/scripts python3 - <<'PY'
+          from pathlib import Path
+          import sync_web_catalog as catalog
+          packs = catalog.read_optional_json(Path('/tmp/packs-manifest.json'))['packs']
+          doc = catalog.read_optional_json(Path('docs/s/catalog.json'))
+          needed = not catalog.is_valid_catalog_doc(doc) or doc['contentVersion'] < packs['pokemon']['version']
+          logs = Path('docs/changelogs')
+          index = logs / 'README.md'
+          bullets = index.read_text(encoding='utf-8').splitlines() if index.is_file() else []
+          for game, first in [('pokemon', 16), ('mtg', 3)]:
+              version = packs.get(game, {}).get('version', 0)
+              tag = f'{game}-v{version}'
+              if version >= first and (not (logs / f'{tag}.md').is_file() or f'- [{tag}]({tag}.md)' not in bullets):
+                  needed = True
+          print('true' if needed else 'false')
+          PY
+          )"
           echo "run_sync=${NEED_SYNC}" >> "$GITHUB_OUTPUT"
           if [ "$NEED_SYNC" != "true" ]; then
             echo "docs/s/catalog.json is already up to date with live packs-manifest.json; skipping sync."
@@ -91,7 +95,7 @@ jobs:
                 curl -fsSL "$FALLBACK_PACKS_MANIFEST_URL" -o /tmp/packs-manifest.json
               fi
             fi
-            python3 .github/scripts/sync_web_catalog.py --packs-manifest /tmp/packs-manifest.json
+            python3 .github/scripts/sync_web_catalog.py --packs-manifest /tmp/packs-manifest.json --reconcile-changelogs docs/changelogs
           else
             python3 .github/scripts/sync_web_catalog.py --tag "$TAG"
           fi
@@ -103,13 +107,14 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
         run: |
           set -euo pipefail
-          if git diff --quiet docs/s/catalog.json && [ -z "$(git ls-files --others --exclude-standard docs/s/catalog.json)" ]; then
-            echo "docs/s/catalog.json unchanged."
+          if git diff --quiet -- docs/s/catalog.json docs/changelogs/ &&
+             [ -z "$(git ls-files --others --exclude-standard -- docs/s/catalog.json docs/changelogs/)" ]; then
             exit 0
           fi
+          git add -- docs/s/catalog.json
+          if [ -d docs/changelogs ]; then git add -- docs/changelogs/; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/s/catalog.json
           git commit -m "chore(web): sync catalog from ${TAG:-packs-manifest}"
           if [ "${GITHUB_REF_TYPE:-}" = "branch" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
             target_branch="${GITHUB_REF_NAME}"

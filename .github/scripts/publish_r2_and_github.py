@@ -282,23 +282,23 @@ def _publish_release(release: dict, gh: str, scratch: Path) -> None:
     tag = release["tag"]
     notes_file = release.get("notesFile")
     all_assets = list(release["assets"]) + list(release.get("extraAssets") or [])
+    notes_args = (
+        ["--notes-file", str(notes_file)]
+        if notes_file and Path(notes_file).is_file()
+        else ["--notes", f"Signed Miror game pack {tag}."]
+    )
     result = subprocess.run([gh, "release", "view", tag, "-R", repo, "--json", "assets,isDraft"],
                             capture_output=True, text=True)
     if result.returncode:
         require("release not found" in result.stderr.lower() or "HTTP 404" in result.stderr,
                 f"cannot inspect release {tag}: {result.stderr}")
-        notes_args = (
-            ["--notes-file", str(notes_file)]
-            if notes_file and Path(notes_file).is_file()
-            else ["--notes", f"Signed Miror game pack {tag}."]
-        )
         subprocess.run([gh, "release", "create", tag, *all_assets, "-R", repo,
                         "--title", release["title"], *notes_args,
                         "--latest=false"], check=True)
         return
 
     existing = json.loads(result.stdout)
-    require(not existing["isDraft"], f"release {tag} must be public for fallback downloads")
+    is_draft = bool(existing.get("isDraft"))
     by_name = {asset["name"]: asset for asset in existing["assets"]}
     missing = []
     for filename in all_assets:
@@ -309,14 +309,29 @@ def _publish_release(release: dict, gh: str, scratch: Path) -> None:
             continue
         digest = manifest_builder.sha256_hex_lower(local)
         if remote.get("digest"):
-            require(remote["digest"] == f"sha256:{digest}", f"conflicting GitHub asset {tag}/{local.name}")
+            matches = remote["digest"] == f"sha256:{digest}"
         else:
             target = scratch / tag
+            (target / local.name).unlink(missing_ok=True)
             subprocess.run([gh, "release", "download", tag, "-R", repo, "--pattern", local.name,
                             "--dir", str(target)], check=True)
-            _check_file(target / local.name, local.stat().st_size, digest)
+            matches = manifest_builder.sha256_hex_lower(target / local.name) == digest
+        if not matches:
+            if not is_draft:
+                raise PublishError(f"conflicting GitHub asset {tag}/{local.name}")
+            subprocess.run([gh, "release", "delete-asset", tag, local.name, "-R", repo, "--yes"], check=True)
+            missing.append(filename)
     if missing:
         subprocess.run([gh, "release", "upload", tag, *missing, "-R", repo], check=True)
+    if is_draft:
+        subprocess.run([gh, "release", "edit", tag, "-R", repo, "--draft=false", "--latest=false",
+                        "--title", release["title"], *notes_args], check=True)
+        result = subprocess.run([gh, "release", "view", tag, "-R", repo, "--json", "assets,isDraft"],
+                                capture_output=True, text=True, check=True)
+        public = json.loads(result.stdout)
+        names = {item["name"] for item in public["assets"]}
+        require(public["isDraft"] is False and all(Path(name).name in names for name in all_assets),
+                f"incomplete public release {tag}")
 
 
 def _publish_r2(item: dict, args: list[str]) -> None:

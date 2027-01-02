@@ -41,6 +41,7 @@ jobs:
       contents: read
       issues: read
     outputs:
+      excluded_amber_json: ${{ steps.reviews.outputs.excluded_amber_json }}
       has_candidate: ${{ steps.stage.outputs.has_candidate }}
       candidate_game: ${{ steps.stage.outputs.candidate_game }}
       candidate_sha256: ${{ steps.digest.outputs.candidate_sha256 }}
@@ -223,8 +224,23 @@ jobs:
             echo "::error title=All upstream detections failed::No restored game returned a report or a verified pending bundle"
             exit 1
           fi
-          echo "eligible_games=$(echo "$ELIGIBLE_GAMES" | xargs)" >> "$GITHUB_OUTPUT"
+          echo "eligible_games=${ELIGIBLE_GAMES# }" >> "$GITHUB_OUTPUT"
 
+      - name: Collect excluded AMBER sets even when no candidate is ready
+        id: reviews
+        run: |
+          python - <<'PY'
+          import json, os, pathlib
+          reviews = []
+          for path in sorted(pathlib.Path('/tmp/staging').glob('detect_*.json')):
+              report = json.loads(path.read_bytes())
+              for r in report.get('amber_reasons', []):
+                  if isinstance(r, dict) and r.get('excluded_from_candidate'):
+                      reviews.append(dict(game=report['game'], **{k: r.get(k) for k in
+                                          ('remote_set_id', 'set_id', 'name', 'reason')}))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('excluded_amber_json=' + (json.dumps(reviews, separators=(',', ':')) if reviews else ''), file=out)
+          PY
       - name: Pull ready sets, verify live baseline, and build unsigned stage (zero R2 write creds)
         id: stage
         if: steps.detect.outputs.eligible_games != ''
@@ -907,6 +923,7 @@ jobs:
           python scripts/ContentUpdate/manage_builder_state.py verify --storage-dir /tmp/new-state --game "$GAME" --require-anchors
           cp -a /tmp/publish-in/candidate-bundle.tar.gz "/tmp/new-state/$GAME/candidate-bundle.tar.gz"
           python scripts/ContentUpdate/manage_builder_state.py write-receipt \
+            --reuse-receipt-from "/tmp/builder-state/${GAME}/pending-v${NEXT_VER}/promotion_receipt.json" \
             --storage-dir /tmp/new-state \
             --game "$GAME" \
             --baseline-version "$BASE_VER" \
@@ -980,7 +997,9 @@ jobs:
             --endpoint-url "${R2_ENDPOINT_URL}"
 
       - name: Record builder changelogs and catalog
-        if: steps.pre_publish_check.outputs.already_published != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALREADY: ${{ steps.pre_publish_check.outputs.already_published }}
         run: |
           set -euo pipefail
           push_main_with_rebase() {
@@ -999,7 +1018,15 @@ jobs:
             done
           }
           mkdir -p docs/changelogs
-          cp -a "/tmp/publish-work/${GAME}-v${NEXT_VER}.md" "docs/changelogs/${GAME}-v${NEXT_VER}.md"
+          page="docs/changelogs/${GAME}-v${NEXT_VER}.md"
+          if [ "$ALREADY" = "true" ]; then
+            if [ ! -f "$page" ]; then
+              gh release view "${GAME}-v${NEXT_VER}" -R MilkSR/Miror --json body --jq .body > "$page"
+              grep -q '[^[:space:]]' "$page"
+            fi
+          else
+            cp -a "/tmp/publish-work/${GAME}-v${NEXT_VER}.md" "$page"
+          fi
           if [ ! -f docs/changelogs/README.md ]; then
             echo "# Content Pack Changelogs" > docs/changelogs/README.md
             echo "" >> docs/changelogs/README.md
@@ -1012,16 +1039,17 @@ jobs:
             git commit -m "docs(changelogs): record ${GAME}-v${NEXT_VER}"
             push_main_with_rebase
           fi
-          if [ "$GAME" = "pokemon" ] && [ -f "docs/s/catalog.json" ]; then
+          if [ "$GAME" = "pokemon" ]; then
             SYNC_CAT_SCRIPT=".github/scripts/sync_web_catalog.py"
             if [ ! -f "$SYNC_CAT_SCRIPT" ]; then
               SYNC_CAT_SCRIPT="scripts/ContentUpdate/miror_web_mirror/.github/scripts/sync_web_catalog.py"
             fi
-            python "$SYNC_CAT_SCRIPT" \
-              --pack-release-dir /tmp/publish-work/unsigned-release \
-              --tag "pokemon-v${NEXT_VER}" \
-              --output docs/s/catalog.json
-            if ! git diff --quiet docs/s/catalog.json; then
+            if [ "$ALREADY" = "true" ]; then
+              python "$SYNC_CAT_SCRIPT" --packs-manifest /tmp/publish-work/existing-packs-manifest.json --output docs/s/catalog.json
+            else
+              python "$SYNC_CAT_SCRIPT" --pack-release-dir /tmp/publish-work/unsigned-release --tag "pokemon-v${NEXT_VER}" --output docs/s/catalog.json
+            fi
+            if [ -n "$(git status --porcelain -- docs/s/catalog.json)" ]; then
               git config user.name "github-actions[bot]"
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
               git add docs/s/catalog.json
@@ -1067,9 +1095,8 @@ jobs:
   notify-amber-or-red:
     needs: [acquire-and-stage, verify-and-classify]
     if: >-
-      always() &&
-      needs.acquire-and-stage.outputs.has_candidate == 'true' &&
-      needs.verify-and-classify.outputs.classification != 'GREEN'
+      always() && ((needs.acquire-and-stage.outputs.has_candidate == 'true' && needs.verify-and-classify.outputs.classification != 'GREEN') ||
+      needs.acquire-and-stage.outputs.excluded_amber_json != '')
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -1080,6 +1107,7 @@ jobs:
       SHA: ${{ needs.acquire-and-stage.outputs.candidate_sha256 }}
     steps:
       - name: Download verdict and changelog artifacts
+        if: needs.acquire-and-stage.outputs.has_candidate == 'true' && needs.verify-and-classify.outputs.classification != 'GREEN'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         continue-on-error: true
         with:
@@ -1087,6 +1115,7 @@ jobs:
           path: /tmp/verdict-in
 
       - name: Open review issue for AMBER/RED verdict
+        if: needs.acquire-and-stage.outputs.has_candidate == 'true' && needs.verify-and-classify.outputs.classification != 'GREEN'
         env:
           CLASS: ${{ needs.verify-and-classify.outputs.classification || 'RED' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1121,3 +1150,25 @@ jobs:
             -R "${GITHUB_REPOSITORY}" \
             --title "[Content Pack ${CLASS}] ${GAME}-v${NEXT_VER} requires review" \
             --body "$BODY"
+
+      - name: Open deduplicated review issues for excluded AMBER sets
+        if: needs.acquire-and-stage.outputs.excluded_amber_json != '' && inputs.dry_run != true
+        env:
+          EXCLUDED_AMBER_JSON: ${{ needs.acquire-and-stage.outputs.excluded_amber_json }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          repo = os.environ['GITHUB_REPOSITORY']
+          seen = set()
+          for review in json.loads(os.environ['EXCLUDED_AMBER_JSON']):
+              title = f"[Set Review AMBER] {review['game']}:{review['remote_set_id']}"
+              if title in seen:
+                  continue
+              seen.add(title)
+              issues = subprocess.check_output(['gh', 'issue', 'list', '-R', repo, '--state', 'open',
+                                                '--search', title + ' in:title', '--json', 'number'])
+              if not json.loads(issues):
+                  subprocess.run(['gh', 'issue', 'create', '-R', repo, '--title', title,
+                                  '--body', json.dumps(review, indent=2)], check=True)
+          PY

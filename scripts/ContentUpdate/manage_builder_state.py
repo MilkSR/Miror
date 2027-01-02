@@ -536,6 +536,10 @@ def verify_local_state(storage_dir: Path, game: str, *, require_anchors: bool = 
     return {"ok": True, "game": game, "version": latest.get("version"), "archiveSha256": actual_sha}
 
 
+def _receipt_core(doc):
+    return {k: v for k, v in doc.items() if k != "createdAt"}
+
+
 def write_promotion_receipt(
     *,
     storage_dir: Path,
@@ -545,6 +549,7 @@ def write_promotion_receipt(
     candidate_sha256: str,
     candidate_bundle_key: str,
     manifest_path: Path,
+    reuse_receipt_from: Path | None = None,
 ) -> dict[str, Any]:
     """Write a digest-bound promotion receipt into ``<storage_dir>/<game>/promotion_receipt.json``."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -583,6 +588,11 @@ def write_promotion_receipt(
     }
     game_dir = storage_dir.resolve() / game
     game_dir.mkdir(parents=True, exist_ok=True)
+    if reuse_receipt_from and reuse_receipt_from.is_file():
+        prior = json.loads(reuse_receipt_from.read_bytes())
+        created = prior.get("createdAt")
+        if isinstance(created, str) and created.strip() and _receipt_core(prior) == _receipt_core(receipt):
+            receipt["createdAt"] = created
     atomic_write_json(game_dir / "promotion_receipt.json", receipt)
     return receipt
 
@@ -768,7 +778,7 @@ def guard_pending_state(
             existing_sha == expected_sha and not unusable and live_manifest_path is not None
             and existing.get("game") == game and existing.get("version") == version
             and existing.get("baselineVersion") == version - 1 and bool(existing.get("packFiles"))
-            and json.loads((bundle.parent / "promotion_receipt.json").read_bytes()) == existing
+            and _receipt_core(json.loads((bundle.parent / "promotion_receipt.json").read_bytes())) == _receipt_core(existing)
         )
         if existing_sha != expected_sha and not (unusable and github_repo and live_manifest_path):
             raise BuilderStateError(
@@ -888,7 +898,7 @@ def reconcile_pending_state(
         raise BuilderStateError(f"Pending promotion receipt mismatch for {game}-v{live_ver}")
 
     payload_dir = _pending_payload(pending_dir, receipt)
-    if payload_dir != pending_dir and json.loads((payload_dir / "promotion_receipt.json").read_bytes()) != receipt:
+    if payload_dir != pending_dir and _receipt_core(json.loads((payload_dir / "promotion_receipt.json").read_bytes())) != _receipt_core(receipt):
         raise BuilderStateError("Pending pointer does not match digest-bound receipt")
     if int(json.loads((payload_dir / "latest.json").read_bytes()).get("version") or 0) != live_ver:
         raise BuilderStateError("Pending builder version mismatch")
@@ -1010,6 +1020,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p_rec_w.add_argument("--version", type=int, required=True)
     p_rec_w.add_argument("--candidate-sha256", required=True)
     p_rec_w.add_argument("--candidate-bundle-key", required=True)
+    p_rec_w.add_argument("--reuse-receipt-from", type=Path)
     p_rec_w.add_argument("--manifest", type=Path, required=True)
 
     p_reconcile = sub.add_parser("reconcile", help="Reconcile pending-v<N+1> state against live packs-manifest.json")
@@ -1080,6 +1091,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "write-receipt":
             res = write_promotion_receipt(
+                reuse_receipt_from=args.reuse_receipt_from,
                 storage_dir=args.storage_dir,
                 game=args.game,
                 baseline_version=args.baseline_version,

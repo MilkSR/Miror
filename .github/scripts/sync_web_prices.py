@@ -48,7 +48,7 @@ from http.client import HTTPException
 from pathlib import Path
 from threading import Lock
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from sync_web_catalog import (
@@ -1128,7 +1128,8 @@ def fetch_pack_cards_db(entry, dest):
             if size == int(entry["rawBytes"]) and sha.hexdigest() == entry["rawSha256"].lower():
                 return
             raise ValueError(f"cards.db digest mismatch from {url}")
-        except (OSError, HTTPException, EOFError, ValueError) as exc:
+        except (OSError, HTTPException, ValueError, EOFError, zlib.error) as exc:
+            dest.unlink(missing_ok=True)
             last = exc
             print(f"::warning title=mtg cards.db::{url} failed: {exc}")
     raise ValueError(f"Unable to fetch a verified mtg cards.db: {last}")
@@ -2285,14 +2286,29 @@ def _manifest_parity_ok(remote_manifest, local_manifest):
         return False
     r_games = remote_manifest.get("games") or {}
     l_games = local_manifest.get("games") or {}
+    if not isinstance(r_games, dict) or not isinstance(l_games, dict) or not r_games.keys() >= l_games.keys():
+        return False
     for game, l_entry in l_games.items():
         r_entry = r_games.get(game)
         if not isinstance(r_entry, dict):
             return False
-        for key in ("sha256", "packVersion", "cards", "updated"):
-            if r_entry.get(key) != l_entry.get(key):
+        if not isinstance(l_entry, dict):
+            return False
+        for key in ("path", "sha256", "packTag", "packVersion", "packDbSha256",
+                    "cards", "usdCards", "eurCards", "updated"):
+            if key in l_entry and (key not in r_entry or r_entry[key] != l_entry[key]):
                 return False
     return True
+
+
+def _sibling_from_manifest_url(manifest_url, relative_from_root):
+    parts = urlsplit(manifest_url)
+    path = parts.path
+    if path.endswith("/prices/manifest.json"):
+        next_path = path.removesuffix("/prices/manifest.json") + "/" + relative_from_root.lstrip("/")
+    else:
+        next_path = path.rsplit("/", 1)[0] + "/" + relative_from_root.removeprefix("prices/").lstrip("/")
+    return urlunsplit((parts.scheme, parts.netloc, next_path, parts.query, ""))
 
 
 def per_game_origin_matches(manifest_url, root, expected):
@@ -2304,12 +2320,15 @@ def per_game_origin_matches(manifest_url, root, expected):
         if not re.fullmatch(r"[a-z0-9-]+", game):
             return False
         rel = f"{game}/prices-v1.json"
+        r_path = remote["games"][game].get("path")
+        if r_path != f"prices/{rel}":
+            return False
         wanted = file_sha256(Path(root) / rel)
         if entry.get("sha256", wanted) != wanted:
             return False
-        if hashlib.sha256(download(manifest_url.replace("/manifest.json", "/" + rel))).hexdigest() != wanted:
+        if hashlib.sha256(download(_sibling_from_manifest_url(manifest_url, r_path))).hexdigest() != wanted:
             return False
-    return download(manifest_url.replace("/manifest.json", "/fx.json")) == (Path(root) / "fx.json").read_bytes()
+    return download(_sibling_from_manifest_url(manifest_url, "prices/fx.json")) == (Path(root) / "fx.json").read_bytes()
 
 
 def verify_published(
@@ -2483,12 +2502,17 @@ def main():
                         served_v1 = sources_from_prefix(fetch_prefix(f"{base}/prices/prices.json"))
                         if served_v1 != up.previous.get("sources"):
                             r2_repair = True
+                    for filename, previous in (("prices-v2.json", args.previous_prices_v2),
+                                               ("prices.json", args.previous_prices)):
+                        if not r2_repair and previous and Path(previous).is_file():
+                            served = download(f"{base}/prices/{filename}")
+                            r2_repair = hashlib.sha256(served).hexdigest() != file_sha256(Path(previous))
                     pg_prev_dir = getattr(args, "previous_per_game_dir", None) or getattr(args, "per_game_dir", None)
                     if not r2_repair and pg_prev_dir and (Path(pg_prev_dir) / "manifest.json").is_file():
                         local_manifest = json.loads((Path(pg_prev_dir) / "manifest.json").read_bytes())
                         r2_repair = not per_game_origin_matches(
                             f"{base}/prices/manifest.json", pg_prev_dir, local_manifest)
-                except (OSError, HTTPException, ValueError):
+                except (OSError, HTTPException, EOFError, zlib.error, ValueError):
                     r2_repair = True
             values["r2_repair"] = "true" if r2_repair else "false"
         write_outputs(args.preflight_output, values)

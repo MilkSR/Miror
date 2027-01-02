@@ -247,6 +247,7 @@ jobs:
           python scripts/ContentUpdate/manage_builder_state.py verify --storage-dir /tmp/new-state --game "$GAME" --require-anchors
           cp -a /tmp/amber-in/candidate-bundle.tar.gz "/tmp/new-state/$GAME/candidate-bundle.tar.gz"
           python scripts/ContentUpdate/manage_builder_state.py write-receipt \
+            --reuse-receipt-from "/tmp/builder-state/${GAME}/pending-v${NEXT_VER}/promotion_receipt.json" \
             --storage-dir /tmp/new-state \
             --game "$GAME" \
             --baseline-version "$BASE_VER" \
@@ -320,7 +321,9 @@ jobs:
             --endpoint-url "${R2_ENDPOINT_URL}"
 
       - name: Record builder changelogs and catalog
-        if: steps.pre_publish_check.outputs.already_published != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALREADY: ${{ steps.pre_publish_check.outputs.already_published }}
         run: |
           set -euo pipefail
           push_main_with_rebase() {
@@ -339,7 +342,15 @@ jobs:
             done
           }
           mkdir -p docs/changelogs
-          cp -a "/tmp/amber-work/${GAME}-v${NEXT_VER}.md" "docs/changelogs/${GAME}-v${NEXT_VER}.md"
+          page="docs/changelogs/${GAME}-v${NEXT_VER}.md"
+          if [ "$ALREADY" = "true" ]; then
+            if [ ! -f "$page" ]; then
+              gh release view "${GAME}-v${NEXT_VER}" -R MilkSR/Miror --json body --jq .body > "$page"
+              grep -q '[^[:space:]]' "$page"
+            fi
+          else
+            cp -a "/tmp/amber-work/${GAME}-v${NEXT_VER}.md" "$page"
+          fi
           if [ ! -f docs/changelogs/README.md ]; then
             echo "# Content Pack Changelogs" > docs/changelogs/README.md
             echo "" >> docs/changelogs/README.md
@@ -352,16 +363,17 @@ jobs:
             git commit -m "docs(changelogs): record ${GAME}-v${NEXT_VER}"
             push_main_with_rebase
           fi
-          if [ "$GAME" = "pokemon" ] && [ -f "docs/s/catalog.json" ]; then
+          if [ "$GAME" = "pokemon" ]; then
             SYNC_CAT_SCRIPT=".github/scripts/sync_web_catalog.py"
             if [ ! -f "$SYNC_CAT_SCRIPT" ]; then
               SYNC_CAT_SCRIPT="scripts/ContentUpdate/miror_web_mirror/.github/scripts/sync_web_catalog.py"
             fi
-            python "$SYNC_CAT_SCRIPT" \
-              --pack-release-dir /tmp/amber-work/unsigned-release \
-              --tag "pokemon-v${NEXT_VER}" \
-              --output docs/s/catalog.json
-            if ! git diff --quiet docs/s/catalog.json; then
+            if [ "$ALREADY" = "true" ]; then
+              python "$SYNC_CAT_SCRIPT" --packs-manifest /tmp/amber-work/existing-packs-manifest.json --output docs/s/catalog.json
+            else
+              python "$SYNC_CAT_SCRIPT" --pack-release-dir /tmp/amber-work/unsigned-release --tag "pokemon-v${NEXT_VER}" --output docs/s/catalog.json
+            fi
+            if [ -n "$(git status --porcelain -- docs/s/catalog.json)" ]; then
               git config user.name "github-actions[bot]"
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
               git add docs/s/catalog.json
