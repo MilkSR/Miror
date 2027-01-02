@@ -630,9 +630,15 @@ def build(args: argparse.Namespace) -> Path:
             index_command.append("--append-headless")
         if getattr(args, "anchor_manifest", None) is not None:
             index_command.extend(["--anchor-manifest", str(args.anchor_manifest.expanduser().resolve())])
-        if maintenance_update or allow_existing_strip_maintenance:
+        if maintenance_update:
             index_command.append("--allow-no-new-rows")
             index_command.append("--allow-missing-images")
+        elif args.pricing_mode == "strip":
+            if allow_existing_strip_maintenance:
+                index_command.append("--allow-no-new-rows")
+            for index_set_id, index_set_dir in zip(ordered_index_ids, index_set_dirs):
+                if index_set_id.casefold() in baseline_set_keys:
+                    index_command.extend(["--allow-missing-images-set", index_set_dir.name])
         run_stage(index_command, f"Build V3 global index ({args.index_mode})")
 
         copy_verified(index_dir / "master_index_v3.bin", release_dir / "master_index_v3.bin")

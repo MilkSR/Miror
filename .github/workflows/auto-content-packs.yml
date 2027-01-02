@@ -237,7 +237,7 @@ jobs:
               for r in report.get('amber_reasons', []) + [dict(x, excluded_from_candidate=True) for x in report.get('identity_reviews', [])]:
                   if isinstance(r, dict) and r.get('excluded_from_candidate'):
                       reviews.append(dict(game=report['game'], **{k: r.get(k) for k in
-                                          ('remote_set_id', 'set_id', 'name', 'reason', 'number')}))
+                                          ('remote_set_id', 'set_id', 'name', 'reason', 'number', 'existing_id')}))
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               print('excluded_amber_json=' + (json.dumps(reviews, separators=(',', ':')) if reviews else ''), file=out)
           PY
@@ -1165,15 +1165,33 @@ jobs:
           python3 - <<'PY'
           import json, os, subprocess
           repo = os.environ['GITHUB_REPOSITORY']
-          seen = set()
+          grouped = {}
           for review in json.loads(os.environ['EXCLUDED_AMBER_JSON']):
-              title = f"[Set Review AMBER] {review['game']}:{review['remote_set_id']}"
-              if title in seen:
-                  continue
-              seen.add(title)
+              key = (review['game'], review['remote_set_id'])
+              grouped.setdefault(key, []).append(review)
+          for (game, remote_set_id), items in grouped.items():
+              title = f"[Set Review AMBER] {game}:{remote_set_id}"
               issues = subprocess.check_output(['gh', 'issue', 'list', '-R', repo, '--state', 'open',
                                                 '--search', title + ' in:title', '--json', 'title'])
-              if not any(item['title'] == title for item in json.loads(issues)):
-                  subprocess.run(['gh', 'issue', 'create', '-R', repo, '--title', title,
-                                  '--body', json.dumps(review, indent=2)], check=True)
+              if any(item['title'] == title for item in json.loads(issues)):
+                  continue
+              lines = [
+                  f"Automated upstream detection flagged `{game}:{remote_set_id}` for manual AMBER review ({len(items)} item(s)):",
+                  "",
+              ]
+              for item in items:
+                  parts = [f"reason=`{item.get('reason')}`"]
+                  if item.get('set_id'):
+                      parts.append(f"set_id=`{item['set_id']}`")
+                  if item.get('name'):
+                      parts.append(f"name=`{item['name']}`")
+                  if item.get('number') not in (None, ''):
+                      parts.append(f"number=`{item['number']}`")
+                  if item.get('existing_id'):
+                      parts.append(f"existing_id=`{item['existing_id']}`")
+                  lines.append("- " + ", ".join(parts))
+              lines.extend(["", "```json", json.dumps(items, indent=2), "```"])
+              body = "\n".join(lines)
+              subprocess.run(['gh', 'issue', 'create', '-R', repo, '--title', title,
+                              '--body', body], check=True)
           PY

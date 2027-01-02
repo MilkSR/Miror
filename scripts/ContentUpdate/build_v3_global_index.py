@@ -664,6 +664,7 @@ def make_build_plan(
     mode: str,
     allow_no_new_rows: bool = False,
     allow_missing_images: bool = False,
+    allow_missing_images_sets: Sequence[str] = (),
     append_headless: bool = False,
 ) -> BuildPlan:
     if sum((bool(requested_sets), all_new, existing_only)) != 1:
@@ -687,6 +688,28 @@ def make_build_plan(
         selected_sets = ()
         selection_mode = "existing_rows_only"
 
+    allowed_missing_set_keys: set[str] = set()
+    if allow_missing_images_sets:
+        if not requested_sets:
+            raise BuildError(
+                "--allow-missing-images-set is only valid with one or more explicit --set-dir values"
+            )
+        normalized_allowed = tuple(
+            validate_set_dir_name(value) for value in allow_missing_images_sets
+        )
+        if len({value.casefold() for value in normalized_allowed}) != len(normalized_allowed):
+            raise BuildError("Duplicate/case-colliding --allow-missing-images-set values")
+        selected_keys = {value.casefold() for value in selected_sets}
+        unknown_allowed = [
+            value for value in normalized_allowed if value.casefold() not in selected_keys
+        ]
+        if unknown_allowed:
+            raise BuildError(
+                "--allow-missing-images-set values must also be passed via --set-dir: "
+                + ", ".join(repr(value) for value in unknown_allowed)
+            )
+        allowed_missing_set_keys = {value.casefold() for value in normalized_allowed}
+
     source_by_slot = source_ids_by_exact_and_face(source_ids)
     source_slot_folded = {(eid.casefold(), face): (eid, face) for (eid, face) in source_by_slot}
     source_front_folded = frozenset(
@@ -701,7 +724,9 @@ def make_build_plan(
             catalog_root,
             cache_dir,
             set_dir,
-            allow_missing_images=allow_missing_images,
+            allow_missing_images=bool(
+                allow_missing_images or set_dir.casefold() in allowed_missing_set_keys
+            ),
             source_front_ids=source_front_folded if append_headless else frozenset(),
         )
         front_count = sum(
@@ -1341,6 +1366,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="maintenance only: skip cache cards still lacking images while embedding every available row",
     )
     parser.add_argument(
+        "--allow-missing-images-set",
+        action="append",
+        default=[],
+        help=(
+            "maintenance only: catalog set-folder name allowed to skip cache cards "
+            "lacking images; repeat for multiple sets"
+        ),
+    )
+    parser.add_argument(
         "--append-headless",
         action="store_true",
         help=(
@@ -1410,6 +1444,25 @@ def validate_args(args: argparse.Namespace) -> None:
         raise BuildError(
             "--allow-missing-images is only valid with --genesis or one or more explicit maintenance --set-dir values"
         )
+    if args.allow_missing_images_set:
+        if not args.set_dir or args.all_new or args.existing_only:
+            raise BuildError(
+                "--allow-missing-images-set is only valid with one or more explicit --set-dir values"
+            )
+        normalized_requested = {validate_set_dir_name(value).casefold() for value in args.set_dir}
+        normalized_allowed = [
+            validate_set_dir_name(value) for value in args.allow_missing_images_set
+        ]
+        if len({value.casefold() for value in normalized_allowed}) != len(normalized_allowed):
+            raise BuildError("Duplicate/case-colliding --allow-missing-images-set values")
+        unknown_allowed = [
+            value for value in normalized_allowed if value.casefold() not in normalized_requested
+        ]
+        if unknown_allowed:
+            raise BuildError(
+                "--allow-missing-images-set values must also be passed via --set-dir: "
+                + ", ".join(repr(value) for value in unknown_allowed)
+            )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1460,6 +1513,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         mode=args.mode,
         allow_no_new_rows=bool(args.allow_no_new_rows),
         allow_missing_images=bool(args.allow_missing_images),
+        allow_missing_images_sets=args.allow_missing_images_set,
         append_headless=bool(args.append_headless),
     )
     if args.append_headless:

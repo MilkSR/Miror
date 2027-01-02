@@ -279,8 +279,11 @@ def identity_holds(set_id, stubs, existing, existing_names):
         if cid in existing:
             continue
         split = re.fullmatch(r"([A-Za-z]*[0-9]+)[A-Za-z]", raw)
-        if split and split[1] not in numbers and f"{set_id}-{split[1]}" in existing:
-            holds[raw] = ("split_variant", f"{set_id}-{split[1]}")
+        if split:
+            base_local = local_number(split[1])
+            base_miror = miror_number(set_id, base_local)
+            if base_local not in numbers and f"{set_id}-{base_miror}" in existing:
+                holds[raw] = ("split_variant", f"{set_id}-{base_miror}")
         prefix = re.fullmatch(r"([A-Za-z]+)([0-9]+)", number)
         if prefix:
             other = padded.get((prefix[1], local_number(prefix[2])))

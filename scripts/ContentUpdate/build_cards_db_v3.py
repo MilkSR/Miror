@@ -694,11 +694,6 @@ def _read_previous_prices(
             if has_prev_extended_v1
             else CARD_COLUMNS
         )
-        v2_pad = (
-            (None,) * (len(EXTENDED_CARD_COLUMNS) - len(EXTENDED_V1_CARD_COLUMNS))
-            if has_prev_extended_v1
-            else ()
-        )
         query = f"SELECT {','.join(read_cols)} FROM cards ORDER BY id"
         for row in conn.execute(query):
             card_id = str(row["id"])
@@ -734,7 +729,7 @@ def _read_previous_prices(
                     else None
                 ),
             )
-            previous_rows[card_id] = tuple(row[column] for column in read_cols) + v2_pad
+            previous_rows[card_id] = tuple(row[column] for column in read_cols)
         if not result:
             raise BuildError("previous database contains no cards")
         previous_version: int | None = None
@@ -1908,10 +1903,13 @@ def build_database(
                 if column in METADATA_COLUMNS and previous_row[index] != row[index]
             ]
             ext_changed_indexes: list[int] = []
-            if use_extended and len(previous_row) >= len(EXTENDED_CARD_COLUMNS):
+            if use_extended and len(previous_row) > len(CARD_COLUMNS):
                 ext_changed_indexes = [
                     index
-                    for index in range(len(CARD_COLUMNS), len(EXTENDED_CARD_COLUMNS))
+                    for index in range(
+                        len(CARD_COLUMNS),
+                        min(len(EXTENDED_CARD_COLUMNS), len(previous_row)),
+                    )
                     if previous_row[index] != row[index]
                 ]
             if changed_indexes or ext_changed_indexes:
