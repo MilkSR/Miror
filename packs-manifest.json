@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2027-01-02T00:34:03Z",
+  "origins": {
+    "primaryBaseUrl": "https://cdn.miror.dog",
+    "fallbackReleaseBaseUrl": "https://github.com/MilkSR/Miror/releases/download",
+    "manifestPrimaryUrl": "https://cdn.miror.dog/packs/packs-manifest.json",
+    "manifestFallbackUrl": "https://raw.githubusercontent.com/MilkSR/Miror/web-prices/packs-manifest.json",
+    "pricesPrimaryUrl": "https://cdn.miror.dog/prices/prices.json",
+    "pricesFallbackUrl": "https://raw.githubusercontent.com/MilkSR/Miror/web-prices/prices.json"
+  },
+  "packs": {
+    "pokemon": {
+      "packId": "pokemon",
+      "displayName": "Pokémon",
+      "subtitle": "1999 Base Set through Scarlet & Violet and Mega Evolution",
+      "version": 16,
+      "tag": "pokemon-v16",
+      "formatGen": 1,
+      "cardCount": 20967,
+      "setCount": 178,
+      "galleryRowCount": 20967,
+      "totalBytes": 45987307,
+      "compressedBytes": 24187396,
+      "totalRawBytes": 45987307,
+      "totalTransferBytes": 24187396,
+      "signatureKeyId": "0140a43a",
+      "files": [
+        {
+          "name": "cards.db",
+          "rawBytes": 23392256,
+          "rawSha256": "b0f49856f052d44e99b9f3cb4d0140d749e875c6d45c12ceffc84a8f8223bc48",
+          "transferEncoding": "gzip",
+          "transferName": "cards.db.gz",
+          "transferBytes": 4194384,
+          "transferSha256": "dfe741817b17178e4e0564fe3e45694d2e133973e1a19d7ed45fe6c718325be5",
+          "primaryUrl": "https://cdn.miror.dog/packs/pokemon-v16/cards.db.gz",
+          "fallbackUrl": "https://github.com/MilkSR/Miror/releases/download/pokemon-v16/cards.db.gz",
+          "rawPrimaryUrl": "https://cdn.miror.dog/packs/pokemon-v16/cards.db",
+          "rawFallbackUrl": "https://github.com/MilkSR/Miror/releases/download/pokemon-v16/cards.db"
+        },
+        {
+          "name": "master_index_v3.bin",
+          "rawBytes": 21470208,
+          "rawSha256": "06b6f8ada6671b2a14d4ff56ec0e281e5139787ee1c3cee0bf08748bd14384ae",
+          "transferEncoding": "gzip",
+          "transferName": "master_index_v3.bin.gz",
+          "transferBytes": 19785344,
+          "transferSha256": "8ab213e385396f85985e0e0efaf877beb38ddcec5ce91e62f8e4dd788c645926",
+          "primaryUrl": "https://cdn.miror.dog/packs/pokemon-v16/master_index_v3.bin.gz",
+          "fallbackUrl": "https://github.com/MilkSR/Miror/releases/download/pokemon-v16/master_index_v3.bin.gz",
+          "rawPrimaryUrl": "https://cdn.miror.dog/packs/pokemon-v16/master_index_v3.bin",
+          "rawFallbackUrl": "https://github.com/MilkSR/Miror/releases/download/pokemon-v16/master_index_v3.bin"
+        },
+        {
+          "name": "master_index_v3_ids.txt",
+          "rawBytes": 1124843,
+          "rawSha256": "ca57d7651546c9b3a5dcaeab8f3462a84b77c3b870b4df762a6448edcc016182",
+          "transferEncoding": "gzip",
+          "transferName": "master_index_v3_ids.txt.gz",
+          "transferBytes": 207668,
+          "transferSha256": "2687ac33823493e58dfd26c82b6985668697bf8e4876d14f59b184bf33cf2e9b",
+          "primaryUrl": "https://cdn.miror.dog/packs/pokemon-v16/master_index_v3_ids.txt.gz",
+          "fallbackUrl": "https://github.com/MilkSR/Miror/releases/download/pokemon-v16/master_index_v3_ids.txt.gz",
+          "rawPrimaryUrl": "https://cdn.miror.dog/packs/pokemon-v16/master_index_v3_ids.txt",
+          "rawFallbackUrl": "https://github.com/MilkSR/Miror/releases/download/pokemon-v16/master_index_v3_ids.txt"
+        }
+      ]
+    },
+    "mtg": {
+      "cardCount": 108500,
+      "compressedBytes": 165648442,
+      "displayName": "Magic: The Gathering",
+      "files": [
+        {
+          "fallbackUrl": "https://github.com/MilkSR/Miror/releases/download/mtg-v2/cards.db.gz",
+          "name": "cards.db",
+          "primaryUrl": "https://cdn.miror.dog/packs/mtg-v2/cards.db.gz",
+          "rawBytes": 241147904,
+          "rawFallbackUrl": "https://github.com/MilkSR/Miror/releases/download/mtg-v2/cards.db",
+          "rawPrimaryUrl": "https://cdn.miror.dog/packs/mtg-v2/cards.db",
+          "rawSha256": "59f42be00e40794c5430553bc6ae63ef13911f0874594a2c94784c56abb78867",
+          "transferBytes": 60513817,
+          "transferEncoding": "gzip",
+          "transferName": "cards.db.gz",
+          "transferSha256": "a874671c7c95c623e04a944c76e7399ba037db2e816222aeaa531cf8c869181a"
+        },
+        {
+          "fallbackUrl": "https://github.com/MilkSR/Miror/releases/download/mtg-v2/master_index_v3.bin.gz",
+          "name": "master_index_v3.bin",
+          "primaryUrl": "https://cdn.miror.dog/packs/mtg-v2/master_index_v3.bin.gz",
+          "rawBytes": 112433152,
+          "rawFallbackUrl": "https://github.com/MilkSR/Miror/releases/download/mtg-v2/master_index_v3.bin",
+          "rawPrimaryUrl": "https://cdn.miror.dog/packs/mtg-v2/master_index_v3.bin",
+          "rawSha256": "057d100702da1ca1e9b1ab4397c44c4fc65697e8435baf556d2955383ccfa172",
+          "transferBytes": 103647270,
+          "transferEncoding": "gzip",
+          "transferName": "master_index_v3.bin.gz",
+          "transferSha256": "c4d073ad73c3f42dd4962ccad77bd6ce9e86debaee33aba6c6bf1980b4873f13"
+        },
+        {
+          "fallbackUrl": "https://github.com/MilkSR/Miror/releases/download/mtg-v2/master_index_v3_ids.txt.gz",
+          "name": "master_index_v3_ids.txt",
+          "primaryUrl": "https://cdn.miror.dog/packs/mtg-v2/master_index_v3_ids.txt.gz",
+          "rawBytes": 7497912,
+          "rawFallbackUrl": "https://github.com/MilkSR/Miror/releases/download/mtg-v2/master_index_v3_ids.txt",
+          "rawPrimaryUrl": "https://cdn.miror.dog/packs/mtg-v2/master_index_v3_ids.txt",
+          "rawSha256": "800f4f9f89a20e94cd0dbd77b37b224823f80e3180f7c84af5d41f480dc09f02",
+          "transferBytes": 1487355,
+          "transferEncoding": "gzip",
+          "transferName": "master_index_v3_ids.txt.gz",
+          "transferSha256": "8706c592e744745659486f08f2a5b84ff09b3bba64388c772506a0d13df5bb23"
+        }
+      ],
+      "formatGen": 1,
+      "galleryRowCount": 109798,
+      "packId": "mtg",
+      "setCount": 975,
+      "signatureKeyId": "0140a43a",
+      "subtitle": "1993 Alpha through modern paper English releases",
+      "tag": "mtg-v2",
+      "totalBytes": 361078968,
+      "totalRawBytes": 361078968,
+      "totalTransferBytes": 165648442,
+      "version": 2
+    }
+  }
+}
