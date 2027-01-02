@@ -314,6 +314,20 @@ def quarantine_unscannable_new_cards(
                 "DELETE FROM card_reprint_groups WHERE card_id=?",
                 ((card_id,) for card_id in held),
             )
+            rg_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(card_reprint_groups)")}
+            if "artwork_group_key" in rg_cols:
+                for held_id in held:
+                    old_art_key = f"pkm:art:{held_id}"
+                    anchor_row = conn.execute(
+                        "SELECT MIN(card_id) FROM card_reprint_groups WHERE artwork_group_key = ?",
+                        (old_art_key,),
+                    ).fetchone()
+                    if anchor_row is not None and anchor_row[0]:
+                        new_art_key = f"pkm:art:{anchor_row[0]}"
+                        conn.execute(
+                            "UPDATE card_reprint_groups SET artwork_group_key = ? WHERE artwork_group_key = ?",
+                            (new_art_key, old_art_key),
+                        )
         if held and "master_slots" in tables:
             conn.executemany(
                 "DELETE FROM master_slots WHERE card_id=?",
@@ -368,12 +382,35 @@ def quarantine_unscannable_new_cards(
         if conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='card_reprint_groups'"
         ).fetchone() is not None:
-            exact_art_families = int(
-                conn.execute(
-                    "SELECT COUNT(DISTINCT artwork_group_key) FROM card_reprint_groups"
-                ).fetchone()[0]
-            )
-            metadata["artwork_family_count"] = str(exact_art_families)
+            rg_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(card_reprint_groups)")}
+            reprint_counts: dict[str, int] = {}
+            func_counts: dict[str, int] = {}
+            art_counts: dict[str, int] = {}
+            has_func = "functional_group_key" in rg_cols
+            has_art = "artwork_group_key" in rg_cols
+            select_cols = [
+                "reprint_group_key",
+                "functional_group_key" if has_func else "NULL",
+                "artwork_group_key" if has_art else "NULL",
+            ]
+            for rkey, fkey, akey in conn.execute(
+                f"SELECT {', '.join(select_cols)} FROM card_reprint_groups"
+            ):
+                if rkey:
+                    reprint_counts[str(rkey)] = reprint_counts.get(str(rkey), 0) + 1
+                if fkey:
+                    func_counts[str(fkey)] = func_counts.get(str(fkey), 0) + 1
+                if akey:
+                    art_counts[str(akey)] = art_counts.get(str(akey), 0) + 1
+            metadata["reprint_group_count"] = str(len(reprint_counts))
+            metadata["multi_print_group_count"] = str(sum(1 for c in reprint_counts.values() if c > 1))
+            metadata["multi_print_card_count"] = str(sum(c for c in reprint_counts.values() if c > 1))
+            if has_func:
+                metadata["functional_group_count"] = str(len(func_counts))
+                metadata["multi_functional_group_count"] = str(sum(1 for c in func_counts.values() if c > 1))
+            if has_art:
+                metadata["artwork_family_count"] = str(len(art_counts))
+                metadata["multi_artwork_family_count"] = str(sum(1 for c in art_counts.values() if c > 1))
         conn.executemany(
             "INSERT OR REPLACE INTO content_meta(key,value) VALUES(?,?)",
             sorted(metadata.items()),
@@ -426,7 +463,11 @@ def build(args: argparse.Namespace) -> Path:
     )
     if duplicates:
         raise PipelineError(f"local set ids must be unique in one release: {duplicates}")
-    maintenance_update = bool(args.maintenance_update or args.pricing_mode != "preserve" or catalog_only_sets)
+    maintenance_update = bool(
+        args.maintenance_update
+        or args.pricing_mode in ("fill-missing", "refresh")
+        or catalog_only_sets
+    )
     data_root = args.data_root.expanduser().resolve()
     if not data_root.is_dir():
         raise PipelineError(f"card data root does not exist: {data_root}")
@@ -434,6 +475,9 @@ def build(args: argparse.Namespace) -> Path:
     baseline = require_baseline(baseline_dir)
     baseline_ids = release_verifier.load_ids(baseline["master_index_v3_ids.txt"])
     baseline_snapshot = release_verifier.read_db(baseline["cards.db"], "baseline cards.db")
+    baseline_set_keys = {sid.casefold() for sid in baseline_snapshot.set_ids}
+    has_new_set = any(sid.casefold() not in baseline_set_keys for sid in local_set_ids)
+    allow_existing_strip_maintenance = bool(args.pricing_mode == "strip" and not has_new_set)
     release_verifier.validate_baseline_index_metadata(
         baseline_snapshot.content_meta,
         baseline,
@@ -492,7 +536,7 @@ def build(args: argparse.Namespace) -> Path:
                 pull.append("--require-pricing")
             if args.accept_scalar_corrections:
                 pull.append("--accept-scalar-corrections")
-            if maintenance_update:
+            if maintenance_update or (args.pricing_mode == "strip" and local_set_id.casefold() in baseline_set_keys):
                 pull.append("--allow-missing-images")
             run_stage(pull, f"Pull TCGdex set {tcgdex_set_id} -> {local_set_id}")
 
@@ -586,7 +630,7 @@ def build(args: argparse.Namespace) -> Path:
             index_command.append("--append-headless")
         if getattr(args, "anchor_manifest", None) is not None:
             index_command.extend(["--anchor-manifest", str(args.anchor_manifest.expanduser().resolve())])
-        if maintenance_update:
+        if maintenance_update or allow_existing_strip_maintenance:
             index_command.append("--allow-no-new-rows")
             index_command.append("--allow-missing-images")
         run_stage(index_command, f"Build V3 global index ({args.index_mode})")
@@ -677,8 +721,8 @@ def build(args: argparse.Namespace) -> Path:
             verify_command.append("--allow-reembedded-prefix")
         if args.bootstrap_from_legacy_assets:
             verify_command.append("--allow-legacy-baseline")
-        if maintenance_update:
-            for local_set_id in local_set_ids:
+        for local_set_id in local_set_ids:
+            if maintenance_update or (args.pricing_mode == "strip" and local_set_id.casefold() in baseline_set_keys):
                 verify_command.extend(["--maintenance-set", local_set_id])
         if args.pricing_mode == "strip":
             verify_command.extend(["--pricing-mode", "strip"])

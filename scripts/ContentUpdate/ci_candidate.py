@@ -62,6 +62,11 @@ def stage(build_root, candidate, detection, game, version):
                     and r.get("set_id") not in ready_keys and r.get("remote_set_id") not in ready_keys)
         ],
         "batch_only": all(item.get("is_open_ended") for item in report["ready_sets"]),
+        "full_set_expected_counts": {
+            str(item["set_id"]): int(item["scannable_cards"])
+            for item in report["ready_sets"]
+            if not item.get("is_open_ended") and int(item.get("scannable_cards") or 0) > 0
+        },
     }
     from detect_upstream_updates import VOLUME_REASON
     if any(item.get("reason") == VOLUME_REASON for item in report["ready_sets"]):
@@ -110,16 +115,33 @@ def verify(candidate, baseline_dir, game, version, verdict, digest):
     # full-set piggybacking and compatibility with pending pre-marker bundles.
     if result["verdict"] in ("GREEN", "AMBER"):
         from detect_upstream_updates import DEFAULT_MIN_PROMO_BATCH_CARDS, VOLUME_THRESHOLD
+        after_db = None
         if "volume_eligible_ids" in meta:
             # A detector count alone is insufficient: the builder can quarantine
             # unscannable rows. Only count qualifying IDs actually added.
             before = verifier.read_db(baseline_dir / "cards.db", "volume baseline")
-            after = verifier.read_db(candidate / "unsigned-release/cards.db", "volume candidate")
-            eligible = len((after.ids - before.ids).intersection(meta["volume_eligible_ids"]))
+            after_db = verifier.read_db(candidate / "unsigned-release/cards.db", "volume candidate")
+            eligible = len((after_db.ids - before.ids).intersection(meta["volume_eligible_ids"]))
             if eligible < VOLUME_THRESHOLD:
                 result["verdict"] = "RED"
                 result["reasons"].append(f"Only {eligible} qualifying additions; expected >= {VOLUME_THRESHOLD}")
                 rc = 1
+        expected_full = meta.get("full_set_expected_counts") or {}
+        if expected_full:
+            if after_db is None:
+                after_db = verifier.read_db(candidate / "unsigned-release/cards.db", "full-set candidate")
+            counts_by_set: dict[str, int] = {}
+            for sid in after_db.card_sets.values():
+                key = sid.casefold()
+                counts_by_set[key] = counts_by_set.get(key, 0) + 1
+            for sid, expected_min in sorted(expected_full.items()):
+                actual = counts_by_set.get(str(sid).casefold(), 0)
+                if actual < int(expected_min):
+                    result["verdict"] = "RED"
+                    result["reasons"].append(
+                        f"Full set {sid!r} materialized only {actual} cards; expected >= {expected_min}"
+                    )
+                    rc = 1
         minimum = DEFAULT_MIN_PROMO_BATCH_CARDS if meta.get("batch_only") else 1
         if result["new_cards"] < minimum:
             result["verdict"] = "RED"

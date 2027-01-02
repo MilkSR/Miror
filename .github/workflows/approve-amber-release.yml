@@ -404,6 +404,8 @@ jobs:
                   cur = 0
           print('true' if cur < nxt else 'false')
           ")"
+              WEB_PRICES_REPO="${{ vars.WEB_PRICES_REPO || 'MilkSR/Miror' }}"
+              if [ "$WEB_PRICES_REPO" != "$GITHUB_REPOSITORY" ]; then NEED_CATALOG_SYNC=true; fi
               if [ "$NEED_CATALOG_SYNC" = "true" ]; then
                 gh workflow run sync-web-catalog.yml \
                   --repo "${{ vars.WEB_PRICES_REPO || 'MilkSR/Miror' }}" \

@@ -281,40 +281,120 @@ def load_source_gallery(bin_path: Path, ids_path: Path) -> SourceGallery:
 
 _DISK_PACK_ID_MARKER_RE = re.compile(r"_([a-z0-9]+(?:-[a-z0-9]+)?)__([a-z0-9.-]+-[^/\\]+)$", re.IGNORECASE)
 _LOGICAL_PACK_ID_MARKER_RE = re.compile(r"_([a-z0-9]+(?:-[a-z0-9]+)?):([a-z0-9.-]+-[^/\\]+)$", re.IGNORECASE)
+_FILENAME_ID_ESCAPE_RE = re.compile(r"~u([0-9a-f]{1,6})~", re.IGNORECASE)
+
+
+def encode_filename_id_token(value: str) -> str:
+    out: list[str] = []
+    for ch in str(value):
+        if ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in "._-":
+            out.append(ch)
+        else:
+            out.append(f"~u{ord(ch):x}~")
+    return "".join(out)
+
+
+def decode_filename_id_token(value: str) -> str:
+    if "~u" not in value.lower():
+        return value
+
+    def _replace(match: re.Match[str]) -> str:
+        cp = int(match.group(1), 16)
+        if cp <= 0 or cp > 0x10FFFF or (0xD800 <= cp <= 0xDFFF):
+            raise BuildError(f"Invalid escaped code point in gallery id token: {value!r}")
+        return chr(cp)
+
+    return _FILENAME_ID_ESCAPE_RE.sub(_replace, value)
 
 
 def disk_relpath_to_gallery_id(rel_posix: str) -> str:
-    """Normalize Windows-safe `_<packId>__<set>-<num>` stems to canonical `_<packId>:<set>-<num>`."""
+    """Normalize Windows-safe `_<packId>__<set>-<num>` and escaped `~u<hex>~` stems to canonical gallery IDs."""
     pure = PurePosixPath(rel_posix)
-    match = _DISK_PACK_ID_MARKER_RE.search(pure.stem)
-    if match is None:
+    stem = pure.stem
+    back_suffix = ""
+    if re.search(r"__back$", stem, re.IGNORECASE):
+        back_suffix = stem[-6:]
+        stem = stem[:-6]
+    changed = False
+    match = _DISK_PACK_ID_MARKER_RE.search(stem)
+    if match is not None:
+        rest = decode_filename_id_token(match.group(2))
+        stem = stem[: match.start()] + f"_{match.group(1)}:{rest}"
+        changed = True
+    elif "~u" in stem.lower() and pure.parts:
+        set_id = pure.parts[0].split("_", 1)[0]
+        if ":" in set_id:
+            set_id = set_id.split(":", 1)[1]
+        if set_id:
+            marker_matches = list(re.finditer(r"_" + re.escape(set_id) + r"-", stem, re.IGNORECASE))
+            if marker_matches:
+                idx = marker_matches[-1].start() + 1
+                decoded_tail = decode_filename_id_token(stem[idx:])
+                if decoded_tail != stem[idx:]:
+                    stem = stem[:idx] + decoded_tail
+                    changed = True
+    if not changed:
         return pure.as_posix()
-    new_stem = pure.stem[: match.start()] + f"_{match.group(1)}:{match.group(2)}"
-    return pure.with_name(new_stem + pure.suffix).as_posix()
+    return pure.with_name(stem + back_suffix + pure.suffix).as_posix()
 
 
 def id_to_catalog_path(catalog_root: Path, card_id: str) -> Path:
     pure = PurePosixPath(card_id)
     parts = list(pure.parts)
+    stem = pure.stem
+    back_suffix = ""
+    if re.search(r"__back$", stem, re.IGNORECASE):
+        back_suffix = stem[-6:]
+        stem = stem[:-6]
+
+    def _safe_resolve(rel_parts: list[str]) -> Path:
+        cand = catalog_root.joinpath(*rel_parts).resolve()
+        try:
+            cand.relative_to(catalog_root)
+        except ValueError as exc:
+            raise BuildError(f"Gallery id escapes catalog root: {card_id!r}") from exc
+        return cand
+
+    candidates: list[Path] = []
     if ":" in parts[-1]:
-        stem = pure.stem
         match = _LOGICAL_PACK_ID_MARKER_RE.search(stem)
         if match is not None:
-            disk_stem = stem[: match.start()] + f"_{match.group(1)}__{match.group(2)}"
-            disk_parts = parts[:-1] + [disk_stem + pure.suffix]
-            disk_candidate = catalog_root.joinpath(*disk_parts).resolve()
-            try:
-                disk_candidate.relative_to(catalog_root)
-            except ValueError as exc:
-                raise BuildError(f"Gallery id escapes catalog root: {card_id!r}") from exc
-            if disk_candidate.is_file() or os.name == "nt":
-                return disk_candidate
-    candidate = catalog_root.joinpath(*parts).resolve()
-    try:
-        candidate.relative_to(catalog_root)
-    except ValueError as exc:
-        raise BuildError(f"Gallery id escapes catalog root: {card_id!r}") from exc
-    return candidate
+            raw_rest = match.group(2)
+            win_enc_rest = "".join(
+                f"~u{ord(ch):x}~" if (ch == "~" or ch in '<>:"/\\|?*' or ord(ch) < 32) else ch
+                for ch in raw_rest
+            )
+            if win_enc_rest != raw_rest:
+                win_stem = stem[: match.start()] + f"_{match.group(1)}__{win_enc_rest}" + back_suffix
+                candidates.append(_safe_resolve(parts[:-1] + [win_stem + pure.suffix]))
+            enc_rest = encode_filename_id_token(raw_rest)
+            if enc_rest != raw_rest and enc_rest != win_enc_rest:
+                enc_stem = stem[: match.start()] + f"_{match.group(1)}__{enc_rest}" + back_suffix
+                candidates.append(_safe_resolve(parts[:-1] + [enc_stem + pure.suffix]))
+            raw_disk_stem = stem[: match.start()] + f"_{match.group(1)}__{raw_rest}" + back_suffix
+            candidates.append(_safe_resolve(parts[:-1] + [raw_disk_stem + pure.suffix]))
+    elif pure.parts:
+        set_id = pure.parts[0].split("_", 1)[0]
+        if ":" in set_id:
+            set_id = set_id.split(":", 1)[1]
+        if set_id:
+            marker_matches = list(re.finditer(r"_" + re.escape(set_id) + r"-", stem, re.IGNORECASE))
+            if marker_matches:
+                idx = marker_matches[-1].start() + 1
+                enc_tail = encode_filename_id_token(stem[idx:])
+                if enc_tail != stem[idx:]:
+                    enc_stem = stem[:idx] + enc_tail + back_suffix
+                    candidates.append(_safe_resolve(parts[:-1] + [enc_stem + pure.suffix]))
+
+    direct = _safe_resolve(parts)
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    if direct.is_file():
+        return direct
+    if candidates and (os.name == "nt" or ":" in parts[-1]):
+        return candidates[0]
+    return direct
 
 
 def validate_source_catalog(catalog_root: Path, ids: Sequence[str]) -> None:
@@ -336,7 +416,7 @@ def validate_source_catalog(catalog_root: Path, ids: Sequence[str]) -> None:
 def exact_id_and_face_from_gallery_id(gallery_id: str) -> tuple[str, str]:
     pure = PurePosixPath(gallery_id)
     stem = pure.stem
-    if stem.casefold().endswith("__back"):
+    if re.search(r"__back$", stem, re.IGNORECASE):
         face = "back"
         stem = stem[:-6]
     else:
@@ -344,24 +424,28 @@ def exact_id_and_face_from_gallery_id(gallery_id: str) -> tuple[str, str]:
     set_id = pure.parts[0].split("_", 1)[0]
     if ":" in set_id:
         set_id = set_id.split(":", 1)[1]
-    lowered_stem = stem.casefold()
-    prefixed_match = re.search(
-        r"_([a-z0-9]+(?:-[a-z0-9]+)*)(?::|__)(" + re.escape(set_id.casefold()) + r"-[^/\\]+)$",
-        lowered_stem,
+    prefixed_matches = list(
+        re.finditer(
+            r"_([a-z0-9]+(?:-[a-z0-9]+)*)(?::|__)(" + re.escape(set_id) + r"-)",
+            stem,
+            re.IGNORECASE,
+        )
     )
-    if prefixed_match is not None:
-        pack_part = stem[prefixed_match.start(1) : prefixed_match.end(1)]
-        rest_part = stem[prefixed_match.start(2) : prefixed_match.end(2)]
+    if prefixed_matches:
+        last_match = prefixed_matches[-1]
+        pack_part = last_match.group(1)
+        rest_part = decode_filename_id_token(stem[last_match.start(2) :])
         exact_id = f"{pack_part}:{rest_part}"
     else:
-        marker = "_" + set_id + "-"
-        marker_index = lowered_stem.rfind(marker.casefold())
-        if marker_index < 0:
+        marker_matches = list(
+            re.finditer(r"_" + re.escape(set_id) + r"-", stem, re.IGNORECASE)
+        )
+        if not marker_matches:
             raise BuildError(
                 "Gallery filename must end in '_<set-id>-<card-id>.<extension>': "
                 f"{gallery_id!r}"
             )
-        exact_id = stem[marker_index + 1 :]
+        exact_id = decode_filename_id_token(stem[marker_matches[-1].start() + 1 :])
     if not exact_id or "/" in exact_id or "\\" in exact_id:
         raise BuildError(f"Invalid exact card id in gallery row: {gallery_id!r}")
     return exact_id, face

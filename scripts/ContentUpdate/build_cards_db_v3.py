@@ -108,6 +108,8 @@ EXTENDED_EXTRA_CARD_COLUMNS = (
     "edhrecRank",
     "producedMana",
 )
+EXTENDED_V1_EXTRA_CARD_COLUMNS = EXTENDED_EXTRA_CARD_COLUMNS[:-6]
+EXTENDED_V1_CARD_COLUMNS = CARD_COLUMNS + EXTENDED_V1_EXTRA_CARD_COLUMNS
 EXTENDED_CARD_COLUMNS = CARD_COLUMNS + EXTENDED_EXTRA_CARD_COLUMNS
 PRICE_COLUMNS = frozenset(("priceMarket", "priceLow", "priceHigh", "pricingJson"))
 IMAGE_COLUMNS = frozenset(("smallImage", "largeImage"))
@@ -680,8 +682,23 @@ def _read_previous_prices(
         identities: dict[str, CardIdentity] = {}
         previous_rows: dict[str, tuple[Any, ...]] = {}
         existing_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(cards)")}
-        has_prev_extended = all(col in existing_cols for col in EXTENDED_EXTRA_CARD_COLUMNS)
-        read_cols = EXTENDED_CARD_COLUMNS if has_prev_extended else CARD_COLUMNS
+        has_prev_extended_v2 = all(col in existing_cols for col in EXTENDED_EXTRA_CARD_COLUMNS)
+        has_prev_extended_v1 = (
+            not has_prev_extended_v2
+            and all(col in existing_cols for col in EXTENDED_V1_EXTRA_CARD_COLUMNS)
+        )
+        read_cols = (
+            EXTENDED_CARD_COLUMNS
+            if has_prev_extended_v2
+            else EXTENDED_V1_CARD_COLUMNS
+            if has_prev_extended_v1
+            else CARD_COLUMNS
+        )
+        v2_pad = (
+            (None,) * (len(EXTENDED_CARD_COLUMNS) - len(EXTENDED_V1_CARD_COLUMNS))
+            if has_prev_extended_v1
+            else ()
+        )
         query = f"SELECT {','.join(read_cols)} FROM cards ORDER BY id"
         for row in conn.execute(query):
             card_id = str(row["id"])
@@ -717,7 +734,7 @@ def _read_previous_prices(
                     else None
                 ),
             )
-            previous_rows[card_id] = tuple(row[column] for column in read_cols)
+            previous_rows[card_id] = tuple(row[column] for column in read_cols) + v2_pad
         if not result:
             raise BuildError("previous database contains no cards")
         previous_version: int | None = None
@@ -901,6 +918,18 @@ def _derive_master_slots(
                 out.append((label, "Holo", "variant:type:holo"))
             elif low in ("reverse holo", "rev holo"):
                 out.append((label, "Rev Holo", "variant:type:reverse"))
+            elif low == "1st edition":
+                out.append((label, "Standard", "variant:stamp:1st-edition"))
+            elif low == "1st edition holo":
+                out.append((label, "Holo", "variant:stamp:1st-edition"))
+            elif low == "shadowless":
+                out.append((label, "Standard", "variant:subtype:shadowless"))
+            elif low == "shadowless holo":
+                out.append((label, "Holo", "variant:subtype:shadowless"))
+            elif low == "master ball":
+                out.append((label, "Rev Holo", "variant:foil:masterball"))
+            elif low in ("poké ball", "poke ball"):
+                out.append((label, "Rev Holo", "variant:foil:pokeball"))
             else:
                 slug = re.sub(r"[^a-z0-9]+", "-", low).strip("-")
                 if slug.endswith("-foil") and slug != "non-foil":
@@ -1116,7 +1145,14 @@ def _merge_existing_metadata(
     if previous_row is None:
         return fresh_row
     merged = list(fresh_row)
-    for index, column in enumerate(CARD_COLUMNS):
+    columns = (
+        EXTENDED_CARD_COLUMNS
+        if len(fresh_row) == len(EXTENDED_CARD_COLUMNS)
+        else CARD_COLUMNS
+    )
+    merge_limit = min(len(columns), len(previous_row))
+    for index in range(merge_limit):
+        column = columns[index]
         if column == "id" or column in PRICE_COLUMNS:
             continue
         before = previous_row[index]
@@ -1824,14 +1860,11 @@ def build_database(
                 changed_existing_price_count += int(pricing != previous_pricing)
         expected_prices[card_id] = pricing
 
+        derived_slots: list[tuple[str, str, str]] = []
         slot_labels: list[str] | None = None
         if use_extended:
             derived_slots = _derive_master_slots(cached.payload, pricing.rich_json, canonical_pack_id)
             slot_labels = [s[0] for s in derived_slots]
-            set_obj = cached.payload.get("set")
-            set_id_str = str(set_obj.get("id") or "") if isinstance(set_obj, Mapping) else ""
-            for sort_order, (s_label, s_ptype, s_vtag) in enumerate(derived_slots):
-                master_slot_rows.append((card_id, sort_order, set_id_str, s_label, s_ptype, s_vtag))
 
         fresh_row = _card_row(
             card_id,
@@ -1842,20 +1875,37 @@ def build_database(
             master_slot_labels=slot_labels,
         )
         previous_row = previous_rows.get(card_id)
-        merged_base = _merge_existing_metadata(
-            fresh_row[: len(CARD_COLUMNS)],
-            previous_row[: len(CARD_COLUMNS)] if previous_row is not None else None,
+        row = _merge_existing_metadata(
+            fresh_row,
+            previous_row,
             allow_reviewed_corrections=(
                 previous_row is not None
                 and previous_identities[card_id].set_id in metadata_set_keys
             ),
         )
-        row = (merged_base + fresh_row[len(CARD_COLUMNS) :]) if use_extended else merged_base
+        if use_extended:
+            ms_idx = EXTENDED_CARD_COLUMNS.index("masterSlots")
+            merged_ms_raw = row[ms_idx]
+            final_slots = derived_slots
+            if merged_ms_raw != fresh_row[ms_idx] and isinstance(merged_ms_raw, str) and merged_ms_raw.strip():
+                try:
+                    merged_ms_labels = json.loads(merged_ms_raw)
+                except ValueError:
+                    merged_ms_labels = None
+                if isinstance(merged_ms_labels, list) and merged_ms_labels:
+                    final_slots = _derive_master_slots(
+                        {"masterSlots": merged_ms_labels},
+                        pricing.rich_json,
+                        canonical_pack_id,
+                    )
+            set_id_str = str(row[CARD_COLUMNS.index("setId")] or "")
+            for sort_order, (s_label, s_ptype, s_vtag) in enumerate(final_slots):
+                master_slot_rows.append((card_id, sort_order, set_id_str, s_label, s_ptype, s_vtag))
         if previous_row is not None:
             changed_indexes = [
                 index
                 for index, column in enumerate(CARD_COLUMNS)
-                if column in METADATA_COLUMNS and previous_row[index] != merged_base[index]
+                if column in METADATA_COLUMNS and previous_row[index] != row[index]
             ]
             ext_changed_indexes: list[int] = []
             if use_extended and len(previous_row) >= len(EXTENDED_CARD_COLUMNS):

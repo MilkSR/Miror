@@ -32,8 +32,11 @@ import abc
 import argparse
 import collections
 import datetime as dt
+import email.utils
 import gzip
+import http.client
 import json
+import math
 import os
 import re
 import sys
@@ -87,6 +90,7 @@ _IMAGE_PROBE_CACHE: dict[str, bool] = {}
 _IMAGE_PROBE_LOCK = threading.Lock()
 
 _IRREGULAR_SET_ID_RE = re.compile(r"-")
+_CANONICAL_POKEMON_SET_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:\.[0-9]+)?$")
 _ALLOWED_DETECTOR_HOSTS = frozenset({
     "api.scryfall.com",
     "data.scryfall.io",
@@ -137,6 +141,60 @@ def _validate_url(url: str) -> str:
     return url
 
 
+def _validate_image_probe_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    if parsed.scheme.lower() != "https":
+        raise DetectorError(f"Refusing non-HTTPS image probe URL: {url!r}")
+    host = (parsed.hostname or "").lower()
+    if host not in _IMAGE_PROBE_ALLOWED_HOSTS:
+        raise DetectorError(f"Refusing disallowed image probe host {host!r}: {url!r}")
+    return url
+
+
+class _DetectorRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _ImageProbeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_image_probe_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_DETECTOR_OPENER = urllib.request.build_opener(_DetectorRedirectHandler())
+_IMAGE_PROBE_OPENER = urllib.request.build_opener(_ImageProbeRedirectHandler())
+
+
+def parse_retry_after(
+    value: Any,
+    *,
+    min_floor: float = 1.0,
+    max_ceiling: float = 900.0,
+) -> float | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        seconds = (when - dt.datetime.now(dt.timezone.utc)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return max(min_floor, min(max_ceiling, seconds))
+
+
 def scryfall_min_interval(url: str) -> float:
     """Return required minimum spacing in seconds for a Scryfall API path."""
     parsed = urllib.parse.urlsplit(str(url or ""))
@@ -180,7 +238,7 @@ def stream_download_to_file(url: str, dest: Path, *, timeout: float = 120.0) -> 
     fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
     tmp = Path(tmp_name)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _DETECTOR_OPENER.open(req, timeout=timeout) as resp:
             final_url = resp.geturl() or url
             _validate_url(final_url)
             with os.fdopen(fd, "wb") as handle:
@@ -223,7 +281,7 @@ def default_http_get_json(url: str, *, timeout: float = 30.0, retries: int = 4) 
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _DETECTOR_OPENER.open(req, timeout=timeout) as resp:
                 final_url = resp.geturl() or url
                 _validate_url(final_url)
                 body = resp.read(25 * 1024 * 1024 + 1)
@@ -243,14 +301,21 @@ def default_http_get_json(url: str, *, timeout: float = 30.0, retries: int = 4) 
                     retried_429 = True
                 if attempt + 1 < retries:
                     retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                    try:
-                        ra_val = float(retry_after) if retry_after else 0.0
-                    except (TypeError, ValueError):
-                        ra_val = 0.0
-                    delay = max(SCRYFALL_429_COOLDOWN_SEC, ra_val) if is_scryfall else max(1.0, ra_val or 0.75 * (2**attempt))
+                    min_floor = SCRYFALL_429_COOLDOWN_SEC if is_scryfall else 1.0
+                    parsed_ra = parse_retry_after(retry_after, min_floor=min_floor, max_ceiling=900.0)
+                    if parsed_ra is not None:
+                        delay = parsed_ra
+                    else:
+                        delay = SCRYFALL_429_COOLDOWN_SEC if is_scryfall else max(1.0, min(900.0, 0.75 * (2**attempt)))
                     time.sleep(delay)
                     continue
             elif 500 <= exc.code < 600 and attempt + 1 < retries:
+                time.sleep(min(0.75 * (2**attempt), 10.0))
+                continue
+            raise last_exc from exc
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError) as exc:
+            last_exc = DetectorError(f"Network error for {url}: {exc}")
+            if attempt + 1 < retries:
                 time.sleep(min(0.75 * (2**attempt), 10.0))
                 continue
             raise last_exc from exc
@@ -276,14 +341,17 @@ def default_image_probe(url: str, *, timeout: float = 10.0) -> bool:
         return cached
 
     ok = False
+    cacheable = True
     for method, extra_headers in (("HEAD", {}), ("GET", {"Range": "bytes=0-1023"})):
         req = urllib.request.Request(
             url,
             method=method,
-            headers={"User-Agent": USER_AGENT, **extra_headers},
+            headers={"User-Agent": USER_AGENT, "Accept": "image/*,*/*;q=0.8", **extra_headers},
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _IMAGE_PROBE_OPENER.open(req, timeout=timeout) as resp:
+                final_url = resp.geturl() or url
+                _validate_image_probe_url(final_url)
                 status = getattr(resp, "status", 200)
                 ctype = str(resp.headers.get("Content-Type") or "").lower()
                 ok = status in (200, 206) and "image" in ctype
@@ -291,13 +359,17 @@ def default_image_probe(url: str, *, timeout: float = 10.0) -> bool:
         except urllib.error.HTTPError as exc:
             if method == "HEAD" and exc.code in (403, 405):
                 continue
+            if exc.code == 429 or 500 <= exc.code < 600:
+                cacheable = False
             ok = False
             break
-        except (urllib.error.URLError, TimeoutError, OSError):
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException, OSError, DetectorError):
+            cacheable = False
             ok = False
             break
-    with _IMAGE_PROBE_LOCK:
-        _IMAGE_PROBE_CACHE[url] = ok
+    if cacheable:
+        with _IMAGE_PROBE_LOCK:
+            _IMAGE_PROBE_CACHE[url] = ok
     return ok
 
 
@@ -587,7 +659,7 @@ class ScryfallAdapter(UpstreamAdapter):
                 cards = self._playable_cards_for_set(code, fetch_json)
             # The puller selects by normalized collector number. Ambiguous rows
             # cannot contribute to either a full set or a standalone promo batch.
-            numbers = [str(card.get("collector_number") or "").strip().lower() for card in cards]
+            numbers = [mtg_puller.normalize_mtg_collector_number(card.get("collector_number")) for card in cards]
             if "" in numbers or len(set(numbers)) != len(numbers):
                 result.deferred_sets.append({"set_id": code, "reason": "missing_or_duplicate_collector_number"})
                 continue
@@ -600,13 +672,13 @@ class ScryfallAdapter(UpstreamAdapter):
             if code in ctx.existing_sets and not is_open_ended:
                 if bulk_cards_by_set is not None and (released_at is None or released_at >= ctx.baseline_horizon):
                     new_ids = sorted(
-                        f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}"
+                        f"mtg:{code}-{mtg_puller.normalize_mtg_collector_number(c.get('collector_number'))}"
                         for c in cards
                         if (
-                            f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}" not in existing_ids
-                            and f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}" not in ctx.catalog_only_card_ids
+                            f"mtg:{code}-{mtg_puller.normalize_mtg_collector_number(c.get('collector_number'))}" not in existing_ids
+                            and f"mtg:{code}-{mtg_puller.normalize_mtg_collector_number(c.get('collector_number'))}" not in ctx.catalog_only_card_ids
                             and self._has_image(c)
-                            and (parse_iso_date(c.get("released_at")) is None or parse_iso_date(c.get("released_at")) <= ctx.today)
+                            and (release_day := parse_iso_date(c.get("released_at"))) is not None and release_day <= ctx.today
                         )
                     )
                     if new_ids:
@@ -626,12 +698,12 @@ class ScryfallAdapter(UpstreamAdapter):
 
             if is_open_ended:
                 new_ids = sorted(
-                    f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}"
+                    f"mtg:{code}-{mtg_puller.normalize_mtg_collector_number(c.get('collector_number'))}"
                     for c in cards
                     if (
-                        f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}" not in existing_ids
+                        f"mtg:{code}-{mtg_puller.normalize_mtg_collector_number(c.get('collector_number'))}" not in existing_ids
                         and self._has_image(c)
-                        and (parse_iso_date(c.get("released_at")) is None or parse_iso_date(c.get("released_at")) <= ctx.today)
+                        and (release_day := parse_iso_date(c.get("released_at"))) is not None and release_day <= ctx.today
                     )
                 )
                 if not new_ids:
@@ -663,7 +735,7 @@ class ScryfallAdapter(UpstreamAdapter):
             # Exclude known catalog-only card IDs (e.g. astx/amh2) from image coverage check
             scannable_candidates = [
                 c for c in cards
-                if f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}" not in ctx.catalog_only_card_ids
+                if f"mtg:{code}-{mtg_puller.normalize_mtg_collector_number(c.get('collector_number'))}" not in ctx.catalog_only_card_ids
             ]
             missing_imgs = [
                 str(c.get("collector_number") or c.get("name") or "?")
@@ -695,9 +767,12 @@ class ScryfallAdapter(UpstreamAdapter):
             if date_ready and (size_ready or released_bulk_ready) and images_complete:
                 if len(scannable_candidates) < ctx.min_full_set_cards:
                     new_ids = sorted(
-                        f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}"
+                        f"mtg:{code}-{mtg_puller.normalize_mtg_collector_number(c.get('collector_number'))}"
                         for c in scannable_candidates
-                        if f"mtg:{code}-{str(c.get('collector_number') or '').strip().lower()}" not in existing_ids
+                        if (
+                            f"mtg:{code}-{mtg_puller.normalize_mtg_collector_number(c.get('collector_number'))}" not in existing_ids
+                            and (release_day := parse_iso_date(c.get("released_at"))) is not None and release_day <= ctx.today
+                        )
                     )
                     if new_ids:
                         open_ended_candidates.append({
@@ -900,12 +975,18 @@ class TcgdexAdapter(UpstreamAdapter):
             ):
                 continue
 
-            # Never auto-mint hyphenated local set IDs for post-horizon / undated unknown sets!
-            if not is_mapped and (_IRREGULAR_SET_ID_RE.search(remote_id) or _IRREGULAR_SET_ID_RE.search(local_id)):
+            # Never auto-mint hyphenated or non-canonical local set IDs for post-horizon / undated unknown sets!
+            has_hyphen = bool(_IRREGULAR_SET_ID_RE.search(remote_id) or _IRREGULAR_SET_ID_RE.search(local_id))
+            if not is_mapped and (has_hyphen or not _CANONICAL_POKEMON_SET_ID_RE.fullmatch(local_id)):
                 result.amber_reasons.append({
                     "remote_set_id": remote_id,
+                    "set_id": local_id,
                     "excluded_from_candidate": True,
-                    "reason": "unmapped_hyphenated_set_id_requires_human_registry_entry",
+                    "reason": (
+                        "unmapped_hyphenated_set_id_requires_human_registry_entry"
+                        if has_hyphen
+                        else "unmapped_irregular_set_id_requires_human_registry_entry"
+                    ),
                     "name": str(detail.get("name") or remote_id),
                 })
                 backlog_pending_retries.append(local_id)
@@ -927,12 +1008,17 @@ class TcgdexAdapter(UpstreamAdapter):
             holds = tcgdex_puller.identity_holds(local_id, card_stubs, existing_ids, ctx.existing_names)
             canonical_numbers = [tcgdex_puller.miror_number(local_id, n) for n in local_numbers]
             if len(set(canonical_numbers)) != len(canonical_numbers):
-                result.identity_reviews.append({"set_id": local_id, "reason": "canonical_collision",
+                result.identity_reviews.append({"set_id": local_id, "remote_set_id": remote_id,
+                                                "reason": "canonical_collision",
                                                 "number": "*", "existing_id": ""})
+                backlog_pending_retries.append(local_id)
                 continue
             for number, (reason, target) in sorted(holds.items()):
-                result.identity_reviews.append({"set_id": local_id, "reason": reason,
+                result.identity_reviews.append({"set_id": local_id, "remote_set_id": remote_id,
+                                                "reason": reason,
                                                 "number": number, "existing_id": target})
+            if holds:
+                backlog_pending_retries.append(local_id)
             if holds and not is_open_ended:
                 continue
 
@@ -973,8 +1059,10 @@ class TcgdexAdapter(UpstreamAdapter):
                 if cid in ctx.gallery_only and is_open_ended:
                     identity = {"id": cid, "number": norm_num, "name": cstub.get("name")}
                     if not tcgdex_puller.matches_gallery_front(ctx.gallery_only[cid], identity):
-                        result.identity_reviews.append({"set_id": local_id, "number": norm_num,
+                        result.identity_reviews.append({"set_id": local_id, "remote_set_id": remote_id,
+                                                        "number": norm_num,
                                                         "reason": "gallery_name_conflict", "existing_id": cid})
+                        backlog_pending_retries.append(local_id)
                         continue
                     result.gallery_repairs.append(cid)
                     new_promo_ids.append(cid)
@@ -1171,6 +1259,10 @@ class TcgdexAdapter(UpstreamAdapter):
                     ),
                 })
                 backlog_pending_retries.append(cand["set_id"])
+
+        for review in result.identity_reviews:
+            if isinstance(review, Mapping) and review.get("set_id"):
+                backlog_pending_retries.append(str(review["set_id"]))
 
         result.backlog_updates = {
             "game": self.game_id,

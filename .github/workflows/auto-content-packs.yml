@@ -234,10 +234,10 @@ jobs:
           reviews = []
           for path in sorted(pathlib.Path('/tmp/staging').glob('detect_*.json')):
               report = json.loads(path.read_bytes())
-              for r in report.get('amber_reasons', []):
+              for r in report.get('amber_reasons', []) + [dict(x, excluded_from_candidate=True) for x in report.get('identity_reviews', [])]:
                   if isinstance(r, dict) and r.get('excluded_from_candidate'):
                       reviews.append(dict(game=report['game'], **{k: r.get(k) for k in
-                                          ('remote_set_id', 'set_id', 'name', 'reason')}))
+                                          ('remote_set_id', 'set_id', 'name', 'reason', 'number')}))
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               print('excluded_amber_json=' + (json.dumps(reviews, separators=(',', ':')) if reviews else ''), file=out)
           PY
@@ -328,7 +328,7 @@ jobs:
                   '--set-map', '/tmp/work-registry.json',
                   '--update-set-map',
                   '--data-root', data_root,
-                  '--aggregate-only',
+                  '--aggregate-only', '--no-stale-fallback',
                   '--gallery-only', '/tmp/staging/state/pokemon/gallery-only.json',
               ]
               if s.get('is_open_ended'):
@@ -502,7 +502,7 @@ jobs:
           if [ "$HAS_CANDIDATE" != "true" ] && [ -f /tmp/stashed-candidates/list.txt ]; then
             while IFS=: read -r SG SB SN SS REUSED; do
               [ -z "$SG" ] && continue
-              EXISTING_ISSUES="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "${SG}-v${SN} in:title" --json title --jq 'length' 2>/dev/null || echo 0)"
+              EXISTING_ISSUES="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "${SG}-v${SN} in:title" --json title | jq --arg tag "$SG-v$SN" '[.[] | select(.title == ("[Content Pack AMBER] " + $tag + " requires review") or .title == ("[Content Pack RED] " + $tag + " requires review"))] | length' 2>/dev/null || echo 0)"
               if [ "${EXISTING_ISSUES:-0}" -eq 0 ]; then
                 cp -a "/tmp/stashed-candidates/${SG}.tar.gz" /tmp/candidate-bundle.tar.gz
                 HAS_CANDIDATE="true"
@@ -1080,6 +1080,8 @@ jobs:
                   cur = 0
           print('true' if cur < nxt else 'false')
           ")"
+              WEB_PRICES_REPO="${{ vars.WEB_PRICES_REPO || 'MilkSR/Miror' }}"
+              if [ "$WEB_PRICES_REPO" != "$GITHUB_REPOSITORY" ]; then NEED_CATALOG_SYNC=true; fi
               if [ "$NEED_CATALOG_SYNC" = "true" ]; then
                 gh workflow run sync-web-catalog.yml \
                   --repo "${{ vars.WEB_PRICES_REPO || 'MilkSR/Miror' }}" \
@@ -1107,7 +1109,7 @@ jobs:
       SHA: ${{ needs.acquire-and-stage.outputs.candidate_sha256 }}
     steps:
       - name: Download verdict and changelog artifacts
-        if: needs.acquire-and-stage.outputs.has_candidate == 'true' && needs.verify-and-classify.outputs.classification != 'GREEN'
+        if: inputs.dry_run != true && needs.acquire-and-stage.outputs.has_candidate == 'true' && needs.verify-and-classify.outputs.classification != 'GREEN'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         continue-on-error: true
         with:
@@ -1115,7 +1117,7 @@ jobs:
           path: /tmp/verdict-in
 
       - name: Open review issue for AMBER/RED verdict
-        if: needs.acquire-and-stage.outputs.has_candidate == 'true' && needs.verify-and-classify.outputs.classification != 'GREEN'
+        if: inputs.dry_run != true && needs.acquire-and-stage.outputs.has_candidate == 'true' && needs.verify-and-classify.outputs.classification != 'GREEN'
         env:
           CLASS: ${{ needs.verify-and-classify.outputs.classification || 'RED' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1146,6 +1148,9 @@ jobs:
           ${CHANGELOG_SECTION}
           EOF
           )"
+          TITLE="[Content Pack $CLASS] $GAME-v$NEXT_VER requires review"
+          MATCHES="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "$GAME-v$NEXT_VER in:title" --json title | jq --arg title "$TITLE" '[.[] | select(.title == $title)] | length')"
+          if [ "$MATCHES" -gt 0 ]; then exit 0; fi
           gh issue create \
             -R "${GITHUB_REPOSITORY}" \
             --title "[Content Pack ${CLASS}] ${GAME}-v${NEXT_VER} requires review" \
@@ -1167,8 +1172,8 @@ jobs:
                   continue
               seen.add(title)
               issues = subprocess.check_output(['gh', 'issue', 'list', '-R', repo, '--state', 'open',
-                                                '--search', title + ' in:title', '--json', 'number'])
-              if not json.loads(issues):
+                                                '--search', title + ' in:title', '--json', 'title'])
+              if not any(item['title'] == title for item in json.loads(issues)):
                   subprocess.run(['gh', 'issue', 'create', '-R', repo, '--title', title,
                                   '--body', json.dumps(review, indent=2)], check=True)
           PY

@@ -87,25 +87,31 @@
 
   const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 
+  function validDay(day) {
+    if (typeof day !== 'string' || !DAY_RE.test(day)) return false
+    const date = new Date(day + 'T00:00:00Z')
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day
+  }
+
   /** Cheap envelope check for prices/<game>/prices-v1.json (Contract 2, schemaVersion = 3). */
   function validPerGamePricesEnvelope(value, expectedGame) {
-    if (!value || typeof value !== 'object' || value.schemaVersion !== 3) return false
+    if (!value || Array.isArray(value) || typeof value !== 'object' || value.schemaVersion !== 3) return false
     if (expectedGame && value.game !== expectedGame) return false
     if (typeof value.game !== 'string' || !value.game) return false
     const updated = value.updated
-    if (!updated || !DAY_RE.test(updated.USD || '') || !DAY_RE.test(updated.EUR || '')) return false
-    if (!value.sources || typeof value.sources !== 'object') return false
-    return Boolean(value.cards && typeof value.cards === 'object' && Object.keys(value.cards).length)
+    if (!updated || Array.isArray(updated) || !validDay(updated.USD) || !validDay(updated.EUR)) return false
+    if (!value.sources || Array.isArray(value.sources) || typeof value.sources !== 'object') return false
+    return Boolean(value.cards && !Array.isArray(value.cards) && typeof value.cards === 'object' && Object.keys(value.cards).length)
   }
 
   /** Cheap envelope check for prices-v2.json (row-level validation stays with the consumer). */
   function validPricesV2Envelope(value) {
-    if (!value || typeof value !== 'object' || value.schemaVersion !== 2) return false
+    if (!value || Array.isArray(value) || typeof value !== 'object' || value.schemaVersion !== 2) return false
     const updated = value.updated
-    if (!updated || !DAY_RE.test(updated.USD || '') || !DAY_RE.test(updated.EUR || '')) return false
-    if (!value.sources || typeof value.sources !== 'object') return false
-    if (!value.games || typeof value.games !== 'object' || !Object.keys(value.games).length) return false
-    return Boolean(value.cards && typeof value.cards === 'object' && Object.keys(value.cards).length)
+    if (!updated || Array.isArray(updated) || !validDay(updated.USD) || !validDay(updated.EUR)) return false
+    if (!value.sources || Array.isArray(value.sources) || typeof value.sources !== 'object') return false
+    if (!value.games || Array.isArray(value.games) || typeof value.games !== 'object' || !Object.keys(value.games).length) return false
+    return Boolean(value.cards && !Array.isArray(value.cards) && typeof value.cards === 'object' && Object.keys(value.cards).length)
   }
 
   /** Extracts `sources` from the first <= 1 KiB of prices-v2.json (same slice the 5-minute watcher reads). */
@@ -164,7 +170,7 @@
         try {
           const init = {
             cache: cacheMode,
-            credentials: 'omit',
+            credentials: options.credentials || 'same-origin',
           }
           if (controller) init.signal = controller.signal
           const response = await fetchImpl(url, init)

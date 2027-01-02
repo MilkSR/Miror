@@ -236,6 +236,11 @@ jobs:
               --endpoint-url "$R2_ENDPOINT_URL" \
               --cache-control "public, max-age=3600" --content-type "application/gzip"
           fi
+          if compgen -G "$STATE/ck/*.json" > /dev/null; then
+            aws s3 sync "$STATE/ck" "s3://$R2_BUCKET/prices/ck" --delete \
+              --endpoint-url "$R2_ENDPOINT_URL" \
+              --cache-control "public, max-age=86400" --content-type "application/json; charset=utf-8"
+          fi
           if [[ -d "$STATE/prices" ]]; then
             if [[ -f "$STATE/prices/fx.json" ]]; then
               aws s3 cp "$STATE/prices/fx.json" "s3://$R2_BUCKET/prices/fx.json" \

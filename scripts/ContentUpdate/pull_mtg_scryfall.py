@@ -30,10 +30,12 @@ import argparse
 import collections
 import concurrent.futures
 import datetime as dt
+import email.utils
 import gzip
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import shutil
@@ -59,6 +61,10 @@ SCRYFALL_ALLOWED_HOSTS = frozenset({
     "cards.scryfall.io",
     "data.scryfall.io",
 })
+SCRYFALL_CDN_ALLOWED_HOSTS = frozenset({
+    "cards.scryfall.io",
+    "data.scryfall.io",
+})
 MAX_RESPONSE_BYTES = 25 * 1024 * 1024  # 25 MiB
 MAX_IMAGE_PIXELS = 4096 * 4096  # ~16.7 MP cap
 MIN_IMAGE_WIDTH = 140
@@ -72,6 +78,7 @@ API_HEADERS = {
 }
 CDN_HEADERS = {
     "User-Agent": USER_AGENT,
+    "Accept": "image/*,*/*;q=0.8",
     "Connection": "keep-alive",
 }
 
@@ -192,9 +199,80 @@ def validate_set_code(raw: str) -> str:
     return code
 
 
+_FILENAME_ID_ESCAPE_RE = re.compile(r"~u([0-9a-f]{1,6})~", re.IGNORECASE)
+
+
+def normalize_mtg_collector_number(collector_number: Any) -> str:
+    return str(collector_number or "").strip().lower().replace("\u03d5", "\u03c6")
+
+
+def _encode_disk_id_rest(value: str) -> str:
+    out: list[str] = []
+    for ch in str(value):
+        if ch == "~" or _WINDOWS_ILLEGAL_CHARS_RE.match(ch):
+            out.append(f"~u{ord(ch):x}~")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _decode_disk_id_rest(value: str) -> str:
+    if "~u" not in value.lower():
+        return value
+
+    def _replace(match: re.Match[str]) -> str:
+        cp = int(match.group(1), 16)
+        if cp <= 0 or cp > 0x10FFFF or (0xD800 <= cp <= 0xDFFF):
+            raise MtgPullError(f"invalid escaped code point in disk id: {value!r}")
+        return chr(cp)
+
+    return _FILENAME_ID_ESCAPE_RE.sub(_replace, value)
+
+
+def parse_retry_after(
+    value: Any,
+    *,
+    min_floor: float = _SCRYFALL_429_COOLDOWN_SEC,
+    max_ceiling: float = 900.0,
+) -> float | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        seconds = (when - dt.datetime.now(dt.timezone.utc)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return max(min_floor, min(max_ceiling, seconds))
+
+
+def _parse_iso_date(value: Any) -> dt.date | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", text.replace("/", "-"))
+    if not m:
+        return None
+    try:
+        return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
 def canonical_mtg_card_id(set_code: str, collector_number: str) -> str:
     norm_set = validate_set_code(set_code)
-    norm_num = str(collector_number or "").strip().lower()
+    norm_num = normalize_mtg_collector_number(collector_number)
     if not norm_num or any(ch in norm_num for ch in ("/", "\\", ":", "\r", "\n")):
         raise MtgPullError(f"invalid MTG collector_number for set {norm_set!r}: {collector_number!r}")
     return f"mtg:{norm_set}-{norm_num}"
@@ -229,7 +307,7 @@ def disk_filename_for_card(
     """
     if not card_id.startswith("mtg:"):
         raise MtgPullError(f"expected mtg: card_id, got {card_id!r}")
-    disk_id = "mtg__" + card_id[len("mtg:") :]
+    disk_id = "mtg__" + _encode_disk_id_rest(card_id[len("mtg:") :])
     safe_num = safe_fs_label(collector_number, fallback="0", max_len=24)
     safe_name = safe_fs_label(name, fallback="Card", max_len=56)
     suffix = "__back" if back_face else ""
@@ -241,19 +319,28 @@ def logical_gallery_id(set_dir_name: str, disk_filename: str) -> str:
     marker = "_mtg__"
     idx = disk_filename.rfind(marker)
     if idx >= 0:
-        logical_file = disk_filename[:idx] + "_mtg:" + disk_filename[idx + len(marker) :]
+        tail = disk_filename[idx + len(marker) :]
+        dot = tail.rfind(".")
+        if dot > 0:
+            decoded_tail = _decode_disk_id_rest(tail[:dot]) + tail[dot:]
+        else:
+            decoded_tail = _decode_disk_id_rest(tail)
+        logical_file = disk_filename[:idx] + "_mtg:" + decoded_tail
     else:
         logical_file = disk_filename
     return f"{set_dir_name}/images/{logical_file}"
 
 
-def validate_scryfall_https_url(url: str) -> str:
+def validate_scryfall_https_url(
+    url: str,
+    allowed_hosts: frozenset[str] = SCRYFALL_ALLOWED_HOSTS,
+) -> str:
     """Enforce strict HTTPS scheme and exact Scryfall host allowlist."""
     parsed = urlsplit(str(url or "").strip())
     if parsed.scheme.lower() != "https":
         raise MtgPullError(f"Refusing non-HTTPS URL: {url!r}")
     host = (parsed.hostname or "").lower()
-    if not host or host not in SCRYFALL_ALLOWED_HOSTS:
+    if not host or host not in allowed_hosts:
         raise MtgPullError(f"Refusing URL with disallowed host {host!r}: {url!r}")
     if parsed.username or parsed.password:
         raise MtgPullError(f"Refusing URL with embedded credentials: {url!r}")
@@ -325,17 +412,20 @@ def scryfall_api_get_json(url: str) -> Any:
             raise
         except Exception as exc:
             code = getattr(exc, "code", None)
+            if code in (400, 403, 404):
+                raise MtgPullError(f"Scryfall API HTTP {code} ({url}): {exc}") from exc
             if code == 429:
                 if retried_429:
                     raise MtgPullError(f"Scryfall API 429 persisted after cooldown ({url}): {exc}") from exc
                 retried_429 = True
                 headers = getattr(exc, "headers", None)
                 ra = headers.get("Retry-After") if headers else None
-                try:
-                    retry_after = float(ra) if ra else 0.0
-                except (TypeError, ValueError):
-                    retry_after = 0.0
-                time.sleep(max(_SCRYFALL_429_COOLDOWN_SEC, retry_after))
+                parsed_ra = parse_retry_after(
+                    ra,
+                    min_floor=_SCRYFALL_429_COOLDOWN_SEC,
+                    max_ceiling=900.0,
+                )
+                time.sleep(parsed_ra if parsed_ra is not None else _SCRYFALL_429_COOLDOWN_SEC)
                 continue
             if attempt == 3:
                 raise MtgPullError(f"Scryfall API request failed ({url}): {exc}") from exc
@@ -896,7 +986,7 @@ class _CdnDownloader:
                 shutil.copy2(p01_file, dest)
                 return "reused_phase01"
 
-        validate_scryfall_https_url(url)
+        validate_scryfall_https_url(url, SCRYFALL_CDN_ALLOWED_HOSTS)
         parts = urlsplit(url)
         host = parts.netloc
         target = parts.path + (f"?{parts.query}" if parts.query else "")
@@ -915,7 +1005,7 @@ class _CdnDownloader:
                     redirects_followed += 1
                     if redirects_followed > 3 or not location:
                         raise MtgPullError(f"Invalid redirect chain for {url}")
-                    next_url = validate_scryfall_https_url(location)
+                    next_url = validate_scryfall_https_url(location, SCRYFALL_CDN_ALLOWED_HOSTS)
                     nparts = urlsplit(next_url)
                     host = nparts.netloc
                     target = nparts.path + (f"?{nparts.query}" if nparts.query else "")
@@ -927,17 +1017,18 @@ class _CdnDownloader:
                     atomic_write_bytes(dest, body)
                     return "downloaded"
                 self._drop_conn(host)
-                if status == 404:
-                    raise MtgPullError(f"404 image missing on CDN: {url}")
+                if status in (400, 403, 404):
+                    raise MtgPullError(f"{status} image request rejected on CDN: {url}")
                 if status == 429:
                     ra = resp.headers.get("Retry-After")
-                    try:
-                        retry_after = float(ra) if ra else 0.0
-                    except (TypeError, ValueError):
-                        retry_after = 0.0
+                    parsed_ra = parse_retry_after(
+                        ra,
+                        min_floor=_SCRYFALL_429_COOLDOWN_SEC,
+                        max_ceiling=900.0,
+                    )
                     if attempt >= 3:
                         raise MtgPullError(f"429 rate limited on CDN: {url}")
-                    time.sleep(max(_SCRYFALL_429_COOLDOWN_SEC, retry_after))
+                    time.sleep(parsed_ra if parsed_ra is not None else _SCRYFALL_429_COOLDOWN_SEC)
                     continue
             except MtgPullError:
                 raise
@@ -949,32 +1040,36 @@ class _CdnDownloader:
         raise MtgPullError(f"invalid image payload from {url}")
 
 
+def _face_has_ready_image(obj: Mapping[str, Any]) -> bool:
+    uris = obj.get("image_uris")
+    if not isinstance(uris, Mapping):
+        return False
+    url = uris.get("normal") or uris.get("large") or uris.get("small")
+    return isinstance(url, str) and bool(url.strip()) and "placeholder" not in url.lower()
+
+
 def has_ready_image(card: Mapping[str, Any]) -> bool:
     image_status = str(card.get("image_status") or "").strip().lower()
     if image_status in {"missing", "placeholder"}:
         return False
-    uris = card.get("image_uris")
-    if isinstance(uris, Mapping):
-        url = uris.get("normal") or uris.get("large") or uris.get("small")
-        if isinstance(url, str) and url.strip() and "placeholder" not in url.lower():
-            return True
+    layout = str(card.get("layout") or "").strip().lower()
     faces = card.get("card_faces")
-    if isinstance(faces, list) and faces:
-        f0 = faces[0]
-        if isinstance(f0, Mapping):
-            f_uris = f0.get("image_uris")
-            if isinstance(f_uris, Mapping):
-                furl = f_uris.get("normal") or f_uris.get("large") or f_uris.get("small")
-                if isinstance(furl, str) and furl.strip() and "placeholder" not in furl.lower():
-                    return True
+    if layout in PLAYABLE_DFC_BACK_LAYOUTS:
+        if not isinstance(faces, list) or len(faces) < 2 or not (isinstance(faces[0], Mapping) and isinstance(faces[1], Mapping)):
+            return False
+        return _face_has_ready_image(faces[0]) and _face_has_ready_image(faces[1])
+    if _face_has_ready_image(card):
+        return True
+    if isinstance(faces, list) and faces and isinstance(faces[0], Mapping):
+        return _face_has_ready_image(faces[0])
     return False
 
 
 def filter_ready_promos(cards, rule):
     """Pin a promo pull to the detector's complete batch and recheck changing live data."""
-    from datetime import date
-
-    cutoff = date.fromisoformat(rule["filter_released_le"])
+    cutoff = _parse_iso_date(rule.get("filter_released_le"))
+    if cutoff is None:
+        raise MtgPullError(f"Invalid promo cutoff date: {rule.get('filter_released_le')!r}")
     wanted = set(rule["new_card_ids"])
     if not wanted or len(wanted) != rule["new_cards_count"] or not rule["require_images"]:
         raise MtgPullError("Incomplete promo readiness selection")
@@ -983,8 +1078,8 @@ def filter_ready_promos(cards, rule):
         cid = canonical_mtg_card_id(card["set"], card["collector_number"])
         if cid not in wanted or not has_ready_image(card):
             continue
-        released = card.get("released_at")
-        if released and date.fromisoformat(released) > cutoff:
+        released = _parse_iso_date(card.get("released_at"))
+        if released is None or released > cutoff:
             continue
         ready.append(card)
     if len(ready) != len(wanted) or {canonical_mtg_card_id(c["set"], c["collector_number"]) for c in ready} != wanted:
@@ -1037,9 +1132,10 @@ def ingest_mtg_catalog(
                 for pt in (card.get("all_parts") or []):
                     if isinstance(pt, Mapping) and pt.get("component") == "meld_result" and pt.get("id") == card.get("id"):
                         meld_results[str(card["id"])] = card
-            sc = validate_set_code(str(card.get("set") or ""))
-            if wanted_sets and sc not in wanted_sets:
+            raw_sc = str(card.get("set") or "").strip().lower()
+            if wanted_sets and raw_sc not in wanted_sets:
                 continue
+            sc = validate_set_code(raw_sc)
             raw_by_set[sc].append(card)
 
     missing_wanted = sorted(wanted_sets - set(raw_by_set))
@@ -1129,11 +1225,25 @@ def ingest_mtg_catalog(
                         previous_list.append(item)
                         existing_by_id[str(item["id"])] = item
 
-        # Include the whole set before readiness selection, plus any retained historical rows.
-        # Preserve the normal exclusion of tokens, emblems and art cards from playable totals.
-        all_cards = dict(existing_by_id)
-        for rc in complete_sets[set_code]:
-            all_cards[canonical_mtg_card_id(set_code, rc["collector_number"])] = rc
+        is_open_ended_pull = bool(
+            readiness is not None
+            and any(
+                item.get("set_id") == set_code and item.get("is_open_ended")
+                for item in readiness.get("ready_sets", ())
+            )
+        )
+
+        # Include the whole set before readiness selection (except open-ended sets,
+        # where printed_total is computed from filtered ordered_cards below so
+        # unreleased spoilers do not leak into printedTotal).
+        if is_open_ended_pull:
+            all_cards = dict(existing_by_id)
+            for rc in raw_cards:
+                all_cards[canonical_mtg_card_id(set_code, rc["collector_number"])] = rc
+        else:
+            all_cards = dict(existing_by_id)
+            for rc in complete_sets[set_code]:
+                all_cards[canonical_mtg_card_id(set_code, rc["collector_number"])] = rc
         printed_total = compute_set_printed_total(set_code, list(all_cards.values()), sets_meta)
 
         pulled_records: list[dict[str, Any]] = []
@@ -1175,19 +1285,14 @@ def ingest_mtg_catalog(
             accept_scalar_corrections=not offline,
         )
         ordered_cards.sort(key=lambda item: str(item["id"]))
+        if is_open_ended_pull and not has_fixed_printed_size:
+            printed_total = compute_set_printed_total(set_code, ordered_cards, sets_meta)
         if not has_fixed_printed_size:
             for item in ordered_cards:
                 if isinstance(item.get("set"), dict):
                     item["set"]["printedTotal"] = printed_total
 
         pulled_ids = {rec["id"] for rec in pulled_records}
-        is_open_ended_pull = bool(
-            readiness is not None
-            and any(
-                item.get("set_id") == set_code and item.get("is_open_ended")
-                for item in readiness.get("ready_sets", ())
-            )
-        )
         for rec in ordered_cards:
             cid = rec["id"]
             total_cards += 1

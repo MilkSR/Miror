@@ -54,7 +54,7 @@ from urllib.request import Request, urlopen
 from sync_web_catalog import (
     CLASSIC_NUMBERS, FILES as PACK_FILES, KEY_OWNER, OUTPUT, PRICE_KEYS, USD_KEYS, add_product,
     candidate_remote_ids, detail_tags, detailed_eur, detailed_usd, parse_pack_tag,
-    read_content_meta_set_id_map, tag_part, verify_release,
+    read_content_meta_set_id_map, tag_part, verify_release, _valid_product_tag,
 )
 
 
@@ -163,7 +163,7 @@ def download_tcgcsv(url):
                     return gzip.decompress(body)
                 return body
             raise HTTPError(url, status, reason, resp_headers, None)
-        except (OSError, HTTPException) as exc:
+        except (OSError, HTTPException, EOFError, zlib.error) as exc:
             close_tcgcsv_conn()
             if isinstance(exc, HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504):
                 raise
@@ -207,7 +207,7 @@ def download(url, extra_headers=None):
                 if response.headers.get("Content-Encoding") == "gzip":
                     return gzip.decompress(body)
                 return body
-        except (OSError, HTTPException) as exc:
+        except (OSError, HTTPException, EOFError, zlib.error) as exc:
             if isinstance(exc, HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504):
                 raise
             if attempt == 3:
@@ -227,7 +227,7 @@ def download_json_stream(url):
                 stream = (gzip.GzipFile(fileobj=response)
                           if response.headers.get("Content-Encoding") == "gzip" else response)
                 return json.load(stream)
-        except (OSError, HTTPException, EOFError) as exc:
+        except (OSError, HTTPException, EOFError, zlib.error) as exc:
             if isinstance(exc, HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504):
                 raise
             if attempt == 3:
@@ -499,13 +499,14 @@ def daily_products(details):
                 quote.append("variant:product:" + product_id)
             if key:
                 quote.append("variant:pricekey:" + key)
-            if quote in rows[currency]:
+            quote = [amount, *(tag for tag in quote[1:] if _valid_product_tag(tag))]
+            if len(quote) == 1 or quote in rows[currency]:
                 continue
             rows[currency].append(quote)
             if compact[i] is None:
                 compact[i] = [product_id]
             if (tags != [f"variant:type:{kind}"] or kind not in ("normal", "holo", "reverse")
-                    or product_id != compact[i][0] or (key and USD_KEYS[key] not in "nuhlrfF")):
+                    or product_id != compact[i][0] or (key and USD_KEYS.get(key) not in tuple("nuhlrfF"))):
                 simple = False
             else:
                 item = [amount, USD_KEYS[kind]]
@@ -865,7 +866,10 @@ def probe_cardmarket_created_at(url=GUIDE):
         with open_request(req) as response:
             prefix = response.read(512)
             if response.headers.get("Content-Encoding") == "gzip":
-                prefix = gzip.decompress(prefix)
+                if response.status == 200:
+                    guide = json.loads(gzip.decompress(prefix + response.read()))
+                    return guide["createdAt"], guide
+                prefix = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(prefix, 256)
             match = CREATED_AT_RE.search(prefix)
             if match and response.status == 206:
                 return match.group(1).decode("ascii"), None
@@ -873,7 +877,7 @@ def probe_cardmarket_created_at(url=GUIDE):
                 full = prefix + response.read()
                 guide = json.loads(full)
                 return guide["createdAt"], guide
-    except (OSError, HTTPException, UnicodeDecodeError, ValueError, KeyError):
+    except (OSError, HTTPException, EOFError, zlib.error, UnicodeDecodeError, ValueError, KeyError):
         pass
     guide = download_json_stream(url)
     return guide["createdAt"], guide
@@ -889,7 +893,7 @@ def read_gzip_json(path):
     try:
         with gzip.open(path, "rb") as stream:
             return json.load(stream)
-    except (OSError, EOFError, ValueError):
+    except (OSError, EOFError, zlib.error, ValueError):
         return None
 
 
@@ -1812,6 +1816,11 @@ def verify_per_game_feeds(per_game_dir, min_cards=None, check_market_coverage=No
         feed_path = root / game / "prices-v1.json"
         feed_bytes = feed_path.read_bytes()
         feed = json.loads(feed_bytes)
+        stamp = entry.get("generatedAt")
+        if not isinstance(stamp, str) or not stamp or feed.get("generatedAt") != stamp or (
+            b'"generatedAt":' + json.dumps(stamp).encode() not in feed_bytes[:1024]
+        ):
+            raise ValueError(f"Manifest {game}.generatedAt missing or mismatched in feed prefix")
         if entry.get("sha256") is not None:
             actual_sha = hashlib.sha256(feed_bytes).hexdigest()
             if entry["sha256"] != actual_sha:
@@ -2282,6 +2291,13 @@ def fetch_prefix(url, size=SOURCES_PREFIX_BYTES):
 def _manifest_parity_ok(remote_manifest, local_manifest):
     if not isinstance(remote_manifest, dict) or not isinstance(local_manifest, dict):
         return False
+    if not (
+        type(remote_manifest.get("schemaVersion")) is int
+        and remote_manifest.get("schemaVersion") == 1
+        and type(local_manifest.get("schemaVersion")) is int
+        and local_manifest.get("schemaVersion") == 1
+    ):
+        return False
     if remote_manifest.get("fxUpdated") != local_manifest.get("fxUpdated"):
         return False
     r_games = remote_manifest.get("games") or {}
@@ -2294,8 +2310,10 @@ def _manifest_parity_ok(remote_manifest, local_manifest):
             return False
         if not isinstance(l_entry, dict):
             return False
+        if not isinstance(l_entry.get("generatedAt"), str) or not l_entry["generatedAt"]:
+            return False
         for key in ("path", "sha256", "packTag", "packVersion", "packDbSha256",
-                    "cards", "usdCards", "eurCards", "updated"):
+                    "cards", "usdCards", "eurCards", "updated", "generatedAt"):
             if key in l_entry and (key not in r_entry or r_entry[key] != l_entry[key]):
                 return False
     return True

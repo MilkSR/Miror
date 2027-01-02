@@ -409,10 +409,26 @@ def load_ids(path: Path) -> tuple[str, ...]:
     return rows
 
 
+_FILENAME_ID_ESCAPE_RE = re.compile(r"~u([0-9a-f]{1,6})~", re.IGNORECASE)
+
+
+def decode_filename_id_token(value: str) -> str:
+    if "~u" not in value.lower():
+        return value
+
+    def _replace(match: re.Match[str]) -> str:
+        cp = int(match.group(1), 16)
+        if cp <= 0 or cp > 0x10FFFF or (0xD800 <= cp <= 0xDFFF):
+            raise VerificationError(f"invalid escaped code point in gallery row: {value!r}")
+        return chr(cp)
+
+    return _FILENAME_ID_ESCAPE_RE.sub(_replace, value)
+
+
 def exact_id_and_face_from_gallery_id(gallery_id: str) -> tuple[str, str]:
     pure = PurePosixPath(gallery_id)
     stem = pure.stem
-    if stem.casefold().endswith("__back"):
+    if re.search(r"__back$", stem, re.IGNORECASE):
         face = "back"
         stem = stem[:-6]
     else:
@@ -420,26 +436,31 @@ def exact_id_and_face_from_gallery_id(gallery_id: str) -> tuple[str, str]:
     set_id = pure.parts[0].split("_", 1)[0]
     if ":" in set_id:
         set_id = set_id.split(":", 1)[1]
-    lowered_stem = stem.casefold()
     # Support `<packId>:<setId>-<cardId>` (or `_<packId>__<setId>-<cardId>`) suffixes as well as
-    # unprefixed Pokemon `_%s-` suffixes (`_sv1-1.jpg`).
-    prefixed_match = re.search(
-        r"_([a-z0-9]+(?:-[a-z0-9]+)*)(?::|__)(" + re.escape(set_id.casefold()) + r"-[^/\\]+)$",
-        lowered_stem,
+    # unprefixed Pokemon `_%s-` suffixes (`_sv1-1.jpg`). Match directly on `stem` with IGNORECASE
+    # so 1-to-N Unicode casefolding (e.g. `ß` -> `ss`) never shifts slice offsets.
+    prefixed_matches = list(
+        re.finditer(
+            r"_([a-z0-9]+(?:-[a-z0-9]+)*)(?::|__)(" + re.escape(set_id) + r"-)",
+            stem,
+            re.IGNORECASE,
+        )
     )
-    if prefixed_match is not None:
-        pack_part = stem[prefixed_match.start(1) : prefixed_match.end(1)]
-        rest_part = stem[prefixed_match.start(2) : prefixed_match.end(2)]
+    if prefixed_matches:
+        last_match = prefixed_matches[-1]
+        pack_part = last_match.group(1)
+        rest_part = decode_filename_id_token(stem[last_match.start(2) :])
         exact_id = f"{pack_part}:{rest_part}"
     else:
-        marker = "_" + set_id + "-"
-        marker_index = lowered_stem.rfind(marker.casefold())
-        if marker_index < 0:
+        marker_matches = list(
+            re.finditer(r"_" + re.escape(set_id) + r"-", stem, re.IGNORECASE)
+        )
+        if not marker_matches:
             raise VerificationError(
                 "gallery filename must end in '_<set-id>-<card-id>.<extension>': "
                 f"{gallery_id!r}"
             )
-        exact_id = stem[marker_index + 1 :]
+        exact_id = decode_filename_id_token(stem[marker_matches[-1].start() + 1 :])
     if not exact_id or "/" in exact_id or "\\" in exact_id:
         raise VerificationError(f"invalid exact-id suffix in gallery row: {gallery_id!r}")
     return exact_id, face

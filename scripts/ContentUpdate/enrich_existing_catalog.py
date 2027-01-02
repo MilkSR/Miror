@@ -17,6 +17,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -191,7 +192,7 @@ def enrich_pokemon_catalog(
                     raw = reader.read_data(cpath)
                     local_name = reader.name_key(str(card.get("name") or ""))
                     remote_name = reader.name_key(_extract_tcgdex_name(raw.get("name")))
-                    if not local_name or not remote_name or local_name == remote_name:
+                    if local_name and remote_name and local_name == remote_name:
                         for dest_key, src_key in (
                             ("artist", "illustrator"),
                             ("rarity", "rarity"),
@@ -224,7 +225,12 @@ def enrich_pokemon_catalog(
                                 remote_set_id = _remote_set_id_for_card_path(cpath, reader)
                                 raw_local_id = cpath.stem
                                 if serie_id and remote_set_id and raw_local_id:
-                                    base = f"https://assets.tcgdex.net/en/{serie_id}/{remote_set_id}/{raw_local_id}"
+                                    base = (
+                                        "https://assets.tcgdex.net/en/"
+                                        f"{urllib.parse.quote(serie_id, safe='')}/"
+                                        f"{urllib.parse.quote(remote_set_id, safe='')}/"
+                                        f"{urllib.parse.quote(raw_local_id, safe='')}"
+                                    )
                                     low_url = f"{base}/low.png"
                                     high_url = f"{base}/high.png"
                                     url_probes_used += 1
@@ -296,7 +302,7 @@ def enrich_mtg_catalog(
         needed = needed_ids_by_set.get(sc)
         if not needed:
             continue
-        cnum = str(raw.get("collector_number") or "").strip().lower()
+        cnum = mtg_puller.normalize_mtg_collector_number(raw.get("collector_number"))
         cid = f"mtg:{sc}-{cnum}"
         if cid in needed:
             incoming_by_id[cid] = raw
@@ -319,16 +325,47 @@ def enrich_mtg_catalog(
                 continue
             card_changed = False
 
+            faces = raw.get("card_faces") if isinstance(raw.get("card_faces"), list) else []
+            first_face = faces[0] if faces and isinstance(faces[0], Mapping) else {}
+
+            oracle_text = raw.get("oracle_text")
+            if not oracle_text and faces:
+                face_texts = [
+                    str(f.get("oracle_text") or "").strip()
+                    for f in faces
+                    if isinstance(f, Mapping) and str(f.get("oracle_text") or "").strip()
+                ]
+                oracle_text = "\n//\n".join(face_texts) if face_texts else None
+
+            mana_cost = raw.get("mana_cost")
+            if (mana_cost is None or mana_cost == "") and faces:
+                face_costs = [
+                    str(f.get("mana_cost") or "").strip()
+                    for f in faces
+                    if isinstance(f, Mapping) and str(f.get("mana_cost") or "").strip()
+                ]
+                mana_cost = " // ".join(face_costs) if face_costs else None
+            if mana_cost == "":
+                mana_cost = None
+
+            artist = raw.get("artist") or first_face.get("artist")
+            flavor_text = raw.get("flavor_text") or first_face.get("flavor_text")
+            flavor_name = raw.get("flavor_name") or first_face.get("flavor_name")
+            oracle_id = raw.get("oracle_id") or first_face.get("oracle_id")
+            illustration_id = raw.get("illustration_id") or first_face.get("illustration_id")
+            tcg_id = str(raw["tcgplayer_id"]) if raw.get("tcgplayer_id") is not None else None
+            tcg_etched_id = str(raw["tcgplayer_etched_id"]) if raw.get("tcgplayer_etched_id") is not None else None
+
             converted = {
-                "artist": raw.get("artist"),
-                "flavorText": raw.get("flavor_text"),
-                "flavorName": raw.get("flavor_name"),
-                "oracleId": str(raw["oracle_id"]).strip().lower() if raw.get("oracle_id") else None,
-                "illustrationId": str(raw["illustration_id"]).strip().lower() if raw.get("illustration_id") else None,
-                "oracleText": raw.get("oracle_text"),
-                "manaCost": raw.get("mana_cost"),
-                "tcgplayerProductId": str(raw["tcgplayer_id"]) if raw.get("tcgplayer_id") is not None else None,
-                "tcgplayerEtchedProductId": str(raw["tcgplayer_etched_id"]) if raw.get("tcgplayer_etched_id") is not None else None,
+                "artist": artist,
+                "flavorText": flavor_text,
+                "flavorName": str(flavor_name).strip() if flavor_name else None,
+                "oracleId": str(oracle_id).strip().lower() if oracle_id else None,
+                "illustrationId": str(illustration_id).strip().lower() if illustration_id else None,
+                "oracleText": oracle_text,
+                "manaCost": mana_cost,
+                "tcgplayerProductId": tcg_id or tcg_etched_id,
+                "tcgplayerEtchedProductId": tcg_etched_id,
                 "cardmarketProductId": str(raw["cardmarket_id"]) if raw.get("cardmarket_id") is not None else None,
                 "keywords": raw.get("keywords"),
                 "producedMana": raw.get("produced_mana"),
@@ -339,23 +376,36 @@ def enrich_mtg_catalog(
                     fields_filled[key] += 1
                     card_changed = True
 
-            # Blank image URL backfill only when image_status is not missing/placeholder.
+            # Blank image URL backfill only when image_status is not missing/placeholder
+            # and the URL is a non-placeholder allowlisted Scryfall CDN URL.
+            def _valid_scryfall_img(url_val: Any) -> str | None:
+                if not isinstance(url_val, str) or not url_val.strip():
+                    return None
+                cleaned = url_val.strip()
+                if "placeholder" in cleaned.lower():
+                    return None
+                try:
+                    return mtg_puller.validate_scryfall_https_url(
+                        cleaned,
+                        mtg_puller.SCRYFALL_CDN_ALLOWED_HOSTS,
+                    )
+                except mtg_puller.MtgPullError:
+                    return None
+
             img_status = str(raw.get("image_status") or "").strip().lower()
             if img_status not in {"missing", "placeholder"}:
                 uris = raw.get("image_uris") if isinstance(raw.get("image_uris"), Mapping) else None
-                if uris is None:
-                    faces = raw.get("card_faces")
-                    if isinstance(faces, list) and faces and isinstance(faces[0], Mapping):
-                        f_uris = faces[0].get("image_uris")
-                        if isinstance(f_uris, Mapping):
-                            uris = f_uris
+                if uris is None and first_face:
+                    f_uris = first_face.get("image_uris")
+                    if isinstance(f_uris, Mapping):
+                        uris = f_uris
                 if uris:
                     imgs = card.get("images")
                     if not isinstance(imgs, dict):
                         imgs = {}
                         card["images"] = imgs
-                    small_url = uris.get("small") or uris.get("normal")
-                    large_url = uris.get("large") or uris.get("normal")
+                    small_url = _valid_scryfall_img(uris.get("small")) or _valid_scryfall_img(uris.get("normal"))
+                    large_url = _valid_scryfall_img(uris.get("large")) or _valid_scryfall_img(uris.get("normal"))
                     if _fill_field(imgs, "small", small_url):
                         fields_filled["images.small"] += 1
                         urls_backfilled += 1

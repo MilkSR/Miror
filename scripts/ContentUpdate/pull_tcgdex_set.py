@@ -24,7 +24,10 @@ import argparse
 import copy
 import concurrent.futures
 import datetime as dt
+import email.utils
+import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -187,6 +190,49 @@ def sanitize_filename(value: str) -> str:
     return value or "unnamed"
 
 
+def encode_filename_id_token(value: str) -> str:
+    out: list[str] = []
+    for ch in str(value):
+        if ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in "._-":
+            out.append(ch)
+        else:
+            out.append(f"~u{ord(ch):x}~")
+    return "".join(out) or "unnamed"
+
+
+def _http_cache_filename(raw_id: str) -> str:
+    digest = hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()[:12]
+    return f"{sanitize_filename(raw_id)}_{digest}.json"
+
+
+def parse_retry_after(
+    value: Any,
+    *,
+    min_floor: float = 1.0,
+    max_ceiling: float = 900.0,
+) -> float | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        seconds = (when - dt.datetime.now(dt.timezone.utc)).total_seconds()
+    if not math.isfinite(seconds):
+        return None
+    return max(min_floor, min(max_ceiling, seconds))
+
+
 def local_number(value: Any) -> str:
     raw = str(value or "").strip()
     if raw.isdigit():
@@ -232,7 +278,7 @@ def identity_holds(set_id, stubs, existing, existing_names):
             continue
         if cid in existing:
             continue
-        split = re.fullmatch(r"([0-9]+)[a-z]", raw)
+        split = re.fullmatch(r"([A-Za-z]*[0-9]+)[A-Za-z]", raw)
         if split and split[1] not in numbers and f"{set_id}-{split[1]}" in existing:
             holds[raw] = ("split_variant", f"{set_id}-{split[1]}")
         prefix = re.fullmatch(r"([A-Za-z]+)([0-9]+)", number)
@@ -524,10 +570,8 @@ class CachedHttpClient:
                     break
                 if exc.code == 429:
                     retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                    try:
-                        delay = max(1.0, float(retry_after))
-                    except (TypeError, ValueError):
-                        delay = 2.0 * (attempt + 1)
+                    parsed_delay = parse_retry_after(retry_after, min_floor=1.0, max_ceiling=900.0)
+                    delay = parsed_delay if parsed_delay is not None else min(900.0, 2.0 * (attempt + 1))
                 elif 500 <= exc.code < 600:
                     delay = min(12.0, 0.75 * (2**attempt))
                 else:
@@ -1721,15 +1765,19 @@ def existing_card_paths(set_dir: Path) -> dict[str, Path]:
 
 
 def card_filename(card: Mapping[str, Any]) -> str:
-    return sanitize_filename(f"{card.get('number')}_{card.get('name')}_{card.get('id')}") + ".json"
+    prefix = sanitize_filename(f"{card.get('number')}_{card.get('name')}")
+    id_token = encode_filename_id_token(str(card.get("id") or ""))
+    return f"{prefix}_{id_token}.json"
 
 
 def matches_gallery_front(row: str, card: Mapping[str, Any]) -> bool:
     """Bind a DB repair to the signed front's set, number, name and exact ID."""
     sid = str(card["id"]).split("-", 1)[0]
     path = Path(row)
+    disk_stem = Path(card_filename(card)).stem
+    logical_stem = disk_stem.removesuffix(encode_filename_id_token(card["id"])) + card["id"]
     return (len(path.parts) == 3 and path.parts[0].startswith(sid + "_")
-            and path.parent.name == "images" and path.stem == Path(card_filename(card)).stem)
+            and path.parent.name == "images" and path.stem in (logical_stem, disk_stem))
 
 
 def image_filename_for_card(card_path: Path) -> str:
@@ -2208,7 +2256,7 @@ def run(args: argparse.Namespace) -> int:
         stale_fallback=not args.no_stale_fallback,
     )
     quoted_set_id = urllib.parse.quote(remote_set_id, safe="")
-    set_cache_path = http_cache / "sets" / f"{sanitize_filename(remote_set_id)}.json"
+    set_cache_path = http_cache / "sets" / _http_cache_filename(remote_set_id)
     set_data = client.get_json(f"sets/{quoted_set_id}", set_cache_path)
     if str(set_data.get("id") or remote_set_id) != remote_set_id:
         raise PullError(f"Set response id mismatch: requested {remote_set_id!r}, received {set_data.get('id')!r}")
@@ -2256,7 +2304,7 @@ def run(args: argparse.Namespace) -> int:
     def fetch_card(item: tuple[int, str]) -> tuple[int, dict[str, Any]]:
         position, remote_card_id = item
         quoted_card_id = urllib.parse.quote(remote_card_id, safe="")
-        raw_path = http_cache / "cards" / f"{sanitize_filename(remote_card_id)}.json"
+        raw_path = http_cache / "cards" / _http_cache_filename(remote_card_id)
         return position, client.get_json(f"cards/{quoted_card_id}", raw_path)
 
     fetched: list[tuple[int, dict[str, Any]]] = []

@@ -915,6 +915,10 @@
         Number.isInteger(next.contentVersion) && next.contentVersion < current.contentVersion) {
       return false
     }
+    if (next.updated.USD === current.updated.USD && next.updated.EUR === current.updated.EUR &&
+        next.contentVersion === current.contentVersion && Number.isFinite(Date.parse(current.generatedAt))) {
+      return Date.parse(next.generatedAt) >= Date.parse(current.generatedAt)
+    }
     return true
   }
 
@@ -939,8 +943,6 @@
   }
 
   async function fetchPriceSnapshot(url, attempts, cacheResult = false) {
-    const resolveSetIdAlias = (setId, setIdMap) => (setIdMap && setIdMap[setId]) || setId
-    const validCatalogImageEntry = value => value === '' || typeof value === 'string' || (Number.isInteger(value) && value >= 0)
     const delivery = globalThis.MirorDualOrigin
     if (cacheResult && delivery) {
       let snapshot
@@ -951,18 +953,12 @@
       const result = await delivery.fetchJsonWithFallback(urls, {
         validate(data) {
           snapshot = MirorCurrency.viewerSnapshot(data, priceSnapshot)
-          if (data && data.setIdMap && snapshot && snapshot.cards) {
-            snapshot.setIdAlias = id => resolveSetIdAlias(id, data.setIdMap)
-          }
-          if (data && data.cards && data.schemaVersion === 1 && Object.values(data.cards).some(r => Array.isArray(r) && !validCatalogImageEntry(r[4]))) {
-            return false
-          }
           return validPriceSnapshot(snapshot) && isFresherOrEqual(snapshot, priceSnapshot)
         }
       })
       if (!result) return null
       // Cache just this viewer's rows and FX, using the existing offline key across upgrades.
-      if (typeof caches !== 'undefined') writeCachedPriceSnapshot(url, new Response(JSON.stringify(snapshot)))
+      if (!snapshotEqual(snapshot, priceSnapshot) && typeof caches !== 'undefined') writeCachedPriceSnapshot(url, new Response(JSON.stringify(snapshot)))
       return snapshot
     }
     for (let attempt = 0; attempt < attempts; attempt++) {
@@ -979,7 +975,7 @@
         const clone = cacheResult ? response.clone() : null
         const next = MirorCurrency.viewerSnapshot(await response.json(), priceSnapshot)
         if (!validPriceSnapshot(next)) return null
-        if (clone) writeCachedPriceSnapshot(url, clone)
+        if (clone && !snapshotEqual(next, priceSnapshot) && isFresherOrEqual(next, priceSnapshot)) writeCachedPriceSnapshot(url, clone)
         return next
       } catch (error) {
         if (error instanceof SyntaxError) break
@@ -1047,7 +1043,7 @@
     if (fallback) {
       const local = await fetchPriceSnapshot(fallback, 1, false)
       snapshotPending = false
-      if (local && isFresherOrEqual(local, priceSnapshot)) applyPriceSnapshot(local)
+      if (local && !snapshotEqual(local, priceSnapshot) && isFresherOrEqual(local, priceSnapshot)) applyPriceSnapshot(local)
       else if (!priceSnapshot) applyPriceSnapshot(null)
     } else {
       snapshotPending = false
@@ -1059,6 +1055,10 @@
     const string = value => typeof value === 'string'
     if (!Number.isSafeInteger(next?.contentVersion) || next.contentVersion < 1 ||
         !record(next.cards) || !record(next.sets) || !record(next.setIdMap) ||
+        !Object.keys(next.sets).length || !Object.keys(next.setIdMap).length ||
+        next.priceScale !== 100 || !record(next.priceKeys) ||
+        !['USD','EUR'].every(k => record(next.priceKeys[k]) && Object.keys(next.priceKeys[k]).length &&
+          Object.values(next.priceKeys[k]).every(string)) ||
         !Array.isArray(next.imagePrefixes)) return false
     const image = value => string(value) ||
       (Number.isInteger(value) && value >= 0 && value < next.imagePrefixes.length)
@@ -1069,7 +1069,7 @@
       Object.values(next.sets).every(s => Array.isArray(s) && string(s[0]) && string(s[1])) &&
       Object.values(next.setIdMap).every(string) &&
       cards.every(c => Array.isArray(c) && string(c[0]) && string(c[1]) && string(c[2]) &&
-        Number.isInteger(c[3]) && image(c[4]) && image(c[5]) && validPriceData(c[6]))
+        Number.isSafeInteger(c[3]) && image(c[4]) && image(c[5]) && validPriceData(c[6]))
   }
 
   async function newerCatalog() {
@@ -1188,6 +1188,7 @@
   }
 
   const live = new Map()
+  const tcgdexLang = l => ({zhs:'zh-cn', zht:'zh-tw'})[l] || l
   async function lookup(cardId, lang, signal) {
     await acquireSlot(lookupQueue)
     const controller = new AbortController()
@@ -1202,7 +1203,7 @@
       for (const remote of candidates) {
         if (!remote || remote === '.' || remote === '..' || remote.length > 512) continue
         if (tcgdexPaused()) return null
-        const url = 'https://api.tcgdex.net/v2/' + lang + '/cards/' + encodeURIComponent(remote)
+        const url = 'https://api.tcgdex.net/v2/' + tcgdexLang(lang) + '/cards/' + encodeURIComponent(remote)
         const response = await fetch(url, {signal:controller.signal, credentials:'omit'})
         noteTcgdexStatus(response)
         searched++

@@ -68,7 +68,7 @@ MAX_POSITIVE_INT32 = 0x7FFFFFFF
 
 _PACK_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _CANONICAL_POSITIVE_INT_RE = re.compile(r"^[1-9][0-9]*$")
-_RESERVED_PACK_IDS = frozenset({"content"})
+_RESERVED_PACK_IDS = frozenset({"content", "metadata"})
 
 
 class ContentSignatureError(Exception):

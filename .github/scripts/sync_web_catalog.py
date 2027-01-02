@@ -12,6 +12,7 @@ import zlib
 from http.client import HTTPException
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -55,16 +56,24 @@ def parse_pack_tag(tag, expected_pack_id=None):
     return pack_id, version
 
 
+def github_headers():
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "MirorWebCatalogSync/1.0"}
+    if os.environ.get("GITHUB_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
+    return headers
+
+
 def download_release(tag, dest):
+    validate = parse_pack_tag if tag and tag.startswith("pokemon-v") else content_version
     if tag:
-        content_version(tag)
+        validate(tag)
     endpoint = RELEASES + ("/tags/" + tag if tag else "/latest")
-    with urlopen(Request(endpoint, headers={"Accept": "application/vnd.github+json"}), timeout=30) as response:
+    with urlopen(Request(endpoint, headers=github_headers()), timeout=30) as response:
         release = json.load(response)
     if tag and release["tag_name"] != tag:
         raise ValueError("GitHub returned a different release")
     tag = release["tag_name"]
-    content_version(tag)
+    validate(tag)
     assets = {asset["name"]: asset["size"] for asset in release["assets"]}
     for name in FILES:
         size = assets[name]
@@ -221,6 +230,38 @@ def verify_release(directory, version, pack_id="pokemon", format_gen=1):
     label = f"{pack_id}-v{version}" if parsed["scheme"] == "v2" else f"v{version}"
     print(f"Verified ECDSA P-256 ({parsed['scheme']}) signature for {label} with key {key_id}")
     return parsed
+
+
+def latest_manifest(urls):
+    packs = {}
+    for url in urls:
+        try:
+            nonce = os.environ.get("GITHUB_RUN_ID", "manual") + "-" + os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+            endpoint = url + ("&" if "?" in url else "?") + "run=" + nonce
+            with urlopen(Request(endpoint, headers={"User-Agent": "MirorWebCatalogSync/1.0"}), timeout=30) as resp:
+                doc = json.load(resp)
+            if not isinstance(doc, dict) or type(doc.get("schemaVersion")) is not int or doc["schemaVersion"] != 1 or not isinstance(doc.get("packs"), dict):
+                continue
+            for game, entry in doc["packs"].items():
+                version = entry.get("version") if isinstance(entry, dict) else None
+                if type(version) is not int or not 0 < version <= 0x7fffffff:
+                    continue
+                tag = f"{game}-v{version}"
+                if entry.get("tag", tag) != tag or not isinstance(entry.get("files"), list):
+                    continue
+                names = {item.get("name") for item in entry["files"] if isinstance(item, dict)
+                         and isinstance(item.get("name"), str) and (item.get("primaryUrl") or item.get("fallbackUrl"))
+                         and type(item.get("rawBytes")) is int and item["rawBytes"] > 0
+                         and re.fullmatch(r"[a-fA-F0-9]{64}", str(item.get("rawSha256")))}
+                if not names.issuperset(FILES):
+                    continue
+                if version > packs.get(game, {}).get("version", 0):
+                    packs[game] = entry
+        except (OSError, HTTPException, ValueError) as exc:
+            print(f"Skipping unavailable manifest origin: {exc}")
+    if "pokemon" not in packs:
+        raise ValueError("No valid Pokemon manifest available")
+    return {"packs": packs}
 
 
 def download_pack_release(manifest_path, dest, pack_id="pokemon"):
@@ -408,7 +449,9 @@ def detail_tags(detail):
             raw = str(item).strip()
             if not raw or (attr == "size" and raw.lower() == "standard"):
                 continue
-            tags.append(f"variant:{attr}:{tag_part(item)}")
+            tag = f"variant:{attr}:{tag_part(item)}"
+            if _valid_product_tag(tag):
+                tags.append(tag)
     return tags
 
 
@@ -522,7 +565,10 @@ def product_prices(details, prices):
                 attributes.append(f"variant:product:{tag_part(product)}")
             if key:
                 attributes.append(f"variant:pricekey:{tag_part(key)}")
-            item = [amount, *dict.fromkeys(attributes)]
+            attributes = [tag for tag in dict.fromkeys(attributes) if _valid_product_tag(tag)]
+            if not attributes:
+                continue
+            item = [amount, *attributes]
             if item not in variants[currency]:
                 variants[currency].append(item)
                 products[currency].add(tag_part(product) if product is not None else "")
@@ -633,9 +679,9 @@ def build_catalog(db, set_id_map, version, tag):
                supertype, smallImage, largeImage, pricingJson, priceMarket
         FROM cards ORDER BY setId, CAST(number AS INTEGER), id
     """):
-        number = row["number"]
-        set_id = row["setId"]
-        metadata[set_id][row["setName"], row["releaseDate"], row["printedTotal"]] += 1
+        number = row["number"] or ""
+        set_id = row["setId"] or ""
+        metadata[set_id][row["setName"] or "", row["releaseDate"] or "", row["printedTotal"]] += 1
         kind = row["supertype"]
         if kind == "Pokemon":
             kind = "Pokémon"
@@ -709,22 +755,116 @@ def valid_mapping(value):
         isinstance(k, str) and isinstance(v, str) for k, v in value.items())
 
 
-def _valid_catalog_image(value):
-    return isinstance(value, str) or (type(value) is int and value >= 0)
+MAX_SAFE_INTEGER = 9_007_199_254_740_991
+AGGREGATE_TYPE_KEYS = {"n", "u", "h", "l", "r", "f", "F"}
+SCALAR_PRICE_KEYS = AGGREGATE_TYPE_KEYS | {"m", "a", "A", "t", "T", "e", "E"}
+PRINTING_NAMES = {
+    "normal", "standard", "holo", "holofoil", "reverse",
+    "reverse-holo", "reverse-holofoil", "metal", "lenticular",
+}
+USD_FIELD_KEYS = {
+    "normal", "unlimited", "holofoil", "unlimited-holofoil",
+    "reverse-holofoil", "1st-edition", "1st-edition-holofoil",
+    "reverse", "market", "holo", "firstedition", "firsteditionholofoil",
+}
+PRODUCT_TAG_RE = re.compile(r"variant:[a-z0-9-]+:[a-z0-9-]+")
+
+
+def _valid_amount(value):
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
+
+
+def _valid_product_tag(tag):
+    if not isinstance(tag, str) or not PRODUCT_TAG_RE.fullmatch(tag):
+        return False
+    _, attribute, value = tag.split(":")
+    if attribute == "type":
+        return value in PRINTING_NAMES
+    if attribute == "pricekey":
+        return value in USD_FIELD_KEYS
+    return True
+
+
+def _valid_detailed_products(products):
+    if not isinstance(products, dict) or not products:
+        return False
+    for currency, quotes in products.items():
+        if currency not in ("USD", "EUR"):
+            return False
+        if not isinstance(quotes, list) or not quotes:
+            return False
+        for quote in quotes:
+            if (
+                not isinstance(quote, list)
+                or len(quote) <= 1
+                or not _valid_amount(quote[0])
+                or not all(_valid_product_tag(tag) for tag in quote[1:])
+            ):
+                return False
+    return True
+
+
+def _valid_compact_products(products):
+    if not isinstance(products, list) or len(products) != 2 or not any(p is not None for p in products):
+        return False
+    for index, product in enumerate(products):
+        if product is None or _valid_amount(product):
+            continue
+        if not isinstance(product, list) or len(product) < 2 or not isinstance(product[0], str):
+            return False
+        expected_len = 3 if index == 0 else 2
+        for row in product[1:]:
+            if (
+                not isinstance(row, list)
+                or len(row) != expected_len
+                or not _valid_amount(row[0])
+                or not isinstance(row[1], str)
+                or row[1] not in ("n", "h", "r")
+            ):
+                return False
+            if index == 0 and (not isinstance(row[2], str) or row[2] not in AGGREGATE_TYPE_KEYS):
+                return False
+    return True
+
+
+def _valid_catalog_price_data(prices):
+    if not isinstance(prices, dict) or ("d" in prices and "p" in prices):
+        return False
+    for key, value in prices.items():
+        if key == "d":
+            if not _valid_detailed_products(value):
+                return False
+        elif key == "p":
+            if not _valid_compact_products(value):
+                return False
+        elif not (isinstance(key, str) and key in SCALAR_PRICE_KEYS and _valid_amount(value)):
+            return False
+    return True
+
+
+def _valid_catalog_image(value, prefix_count):
+    return isinstance(value, str) or (type(value) is int and 0 <= value < prefix_count)
 
 
 def is_valid_catalog_doc(doc):
     if not (
         isinstance(doc, dict)
         and type(doc.get("contentVersion")) is int
-        and doc["contentVersion"] > 0
-        and doc.get("priceScale") == 100
+        and 1 <= doc["contentVersion"] <= MAX_SAFE_INTEGER
+        and type(doc.get("priceScale")) is int
+        and doc["priceScale"] == 100
         and doc.get("priceKeys") == PRICE_KEYS
         and isinstance(doc.get("imagePrefixes"), list)
         and valid_mapping(doc.get("setIdMap"))
         and all(isinstance(doc.get(key), dict) and doc[key] for key in ("sets", "cards"))
     ):
         return False
+    prefix_count = len(doc["imagePrefixes"])
     if not all(
         isinstance(p, list) and len(p) >= 3 and isinstance(p[0], str)
         and type(p[1]) is int and 0 <= p[1] <= 32 and isinstance(p[2], str)
@@ -739,8 +879,9 @@ def is_valid_catalog_doc(doc):
     if not all(
         isinstance(c, list) and len(c) >= 7
         and isinstance(c[0], str) and isinstance(c[1], str) and isinstance(c[2], str)
-        and type(c[3]) is int and _valid_catalog_image(c[4]) and _valid_catalog_image(c[5])
-        and isinstance(c[6], dict)
+        and type(c[3]) is int and -MAX_SAFE_INTEGER <= c[3] <= MAX_SAFE_INTEGER
+        and _valid_catalog_image(c[4], prefix_count) and _valid_catalog_image(c[5], prefix_count)
+        and _valid_catalog_price_data(c[6])
         for c in doc["cards"].values()
     ):
         return False
@@ -763,10 +904,12 @@ def reconcile_changelogs(manifest, directory):
         page = directory / f"{tag}.md"
         bullet = f"- [{tag}]({tag}.md)"
         text = index.read_text(encoding="utf-8") if index.is_file() else "# Content Pack Changelogs\n\n"
-        if page.is_file() and bullet in text.splitlines():
+        if page.is_file():
+            if bullet not in text.splitlines():
+                index.write_text(text.rstrip() + "\n" + bullet + "\n", encoding="utf-8")
             continue
         try:
-            with urlopen(Request(f"{RELEASES}/tags/{tag}", headers={"Accept": "application/vnd.github+json"}),
+            with urlopen(Request(f"{RELEASES}/tags/{tag}", headers=github_headers()),
                          timeout=30) as response:
                 release = json.load(response)
         except (OSError, HTTPException, ValueError) as exc:
@@ -797,7 +940,10 @@ def generate(database_path: Path, set_id_map: dict, version: int, tag: str) -> b
         catalog = build_catalog(db, effective_map, version, tag)
         encoded = json.dumps(catalog, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         data = encoded.replace("\u2014", "\\u2014").encode("utf-8")
-        verify_catalog(db, json.loads(data))
+        parsed = json.loads(data)
+        if not is_valid_catalog_doc(parsed):
+            raise ValueError("Generated catalog violates the viewer contract")
+        verify_catalog(db, parsed)
         return data
 
 
@@ -846,8 +992,12 @@ def main():
             verify_release(folder, version, pack_id="pokemon", format_gen=1)
         else:
             tag = download_release(args.tag, folder)
-            version = content_version(tag)
-            verify_release(folder, version)
+            if tag.startswith("pokemon-v"):
+                _, version = parse_pack_tag(tag, expected_pack_id="pokemon")
+                verify_release(folder, version, pack_id="pokemon", format_gen=1)
+            else:
+                version = content_version(tag)
+                verify_release(folder, version)
         if previous_valid and version < previous.get("contentVersion", 0):
             print(f"Keeping newer catalog v{previous['contentVersion']}")
             return
