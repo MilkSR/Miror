@@ -37,6 +37,7 @@ import threading
 import time
 import unicodedata
 import xml.etree.ElementTree as ET
+import zlib
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -2311,22 +2312,53 @@ def per_game_origin_matches(manifest_url, root, expected):
     return download(manifest_url.replace("/manifest.json", "/fx.json")) == (Path(root) / "fx.json").read_bytes()
 
 
-def verify_published(urls, expected_path, attempts=4, delay=15, expect_per_game_dir=None):
+def verify_published(
+    urls,
+    expected_path,
+    attempts=4,
+    delay=15,
+    expect_per_game_dir=None,
+    verify_full_sha256=False,
+    expect_v1_path=None,
+):
     """Confirm every origin now serves the just-built prices-v2.json sources and schema-3 manifest."""
     expected = sources_from_prefix(Path(expected_path).read_bytes()[:SOURCES_PREFIX_BYTES])
     if not expected:
         raise ValueError("Built prices-v2.json has no sources in its first 1 KiB")
+    expected_v2_sha = file_sha256(Path(expected_path)) if verify_full_sha256 else None
+    expected_v1_sha = (
+        file_sha256(Path(expect_v1_path))
+        if verify_full_sha256 and expect_v1_path and Path(expect_v1_path).is_file()
+        else None
+    )
     expected_manifest = None
     if expect_per_game_dir and (Path(expect_per_game_dir) / "manifest.json").is_file():
         expected_manifest = json.loads((Path(expect_per_game_dir) / "manifest.json").read_bytes())
     failures = []
     for url in urls:
         for attempt in range(attempts):
+            matched = False
             try:
                 served = sources_from_prefix(fetch_prefix(url))
-            except (OSError, HTTPException) as exc:
+                if served == expected:
+                    if verify_full_sha256:
+                        actual_v2_sha = hashlib.sha256(download(url)).hexdigest()
+                        if actual_v2_sha != expected_v2_sha:
+                            served = f"sha256 mismatch ({actual_v2_sha} != {expected_v2_sha})"
+                        elif expected_v1_sha is not None:
+                            v1_url = url.replace("prices-v2.json", "prices.json")
+                            actual_v1_sha = hashlib.sha256(download(v1_url)).hexdigest()
+                            if actual_v1_sha != expected_v1_sha:
+                                served = f"v1 sha256 mismatch on {v1_url} ({actual_v1_sha} != {expected_v1_sha})"
+                            else:
+                                matched = True
+                        else:
+                            matched = True
+                    else:
+                        matched = True
+            except (OSError, HTTPException, EOFError, zlib.error) as exc:
                 served = f"error: {exc}"
-            if served == expected:
+            if matched:
                 print(f"Verified {url}")
                 break
             if attempt + 1 < attempts:
@@ -2341,7 +2373,7 @@ def verify_published(urls, expected_path, attempts=4, delay=15, expect_per_game_
             for attempt in range(attempts):
                 try:
                     served_manifest = per_game_origin_matches(manifest_url, expect_per_game_dir, expected_manifest)
-                except (OSError, HTTPException, ValueError) as exc:
+                except (OSError, HTTPException, EOFError, zlib.error, ValueError) as exc:
                     served_manifest = f"error: {exc}"
                 if served_manifest is True:
                     print(f"Verified {manifest_url}")
@@ -2387,9 +2419,12 @@ def main():
     parser.add_argument("--eur-grace-minutes", type=int, default=DEFAULT_GRACE_MINUTES["EUR"])
     parser.add_argument("--verify-published", action="append", default=[], metavar="URL",
                         help="Range-read URL and require the sources of --expect-v2 (repeatable)")
+    parser.add_argument("--verify-full-sha256", action="store_true",
+                        help="Download full prices-v2.json (and --expect-v1 if set) and verify exact SHA-256")
     parser.add_argument("--check-r2-base-url", default=None,
                         help="Optional R2 base URL checked during preflight to detect stale CDN vs GitHub state")
     parser.add_argument("--expect-v2", type=Path, help="Built prices-v2.json for --verify-published")
+    parser.add_argument("--expect-v1", type=Path, help="Built legacy prices.json for --verify-published --verify-full-sha256")
     parser.add_argument("--min-cards", type=int, default=MIN_CARDS)
     parser.add_argument("--min-mtg-cards", type=int, default=MIN_MTG_CARDS)
     parser.add_argument("--force", action="store_true", help="Check prior coverage even on deferred builds")
@@ -2403,7 +2438,13 @@ def main():
     if args.verify_published:
         if not args.expect_v2:
             parser.error("--verify-published requires --expect-v2")
-        sys.exit(0 if verify_published(args.verify_published, args.expect_v2, expect_per_game_dir=args.expect_per_game_dir) else 4)
+        sys.exit(0 if verify_published(
+            args.verify_published,
+            args.expect_v2,
+            expect_per_game_dir=args.expect_per_game_dir,
+            verify_full_sha256=args.verify_full_sha256,
+            expect_v1_path=args.expect_v1,
+        ) else 4)
     if args.health_only:
         report = health_only(args)
         sys.exit(3 if args.health_gate and not report["ok"] else 0)

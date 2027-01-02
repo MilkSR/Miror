@@ -266,8 +266,13 @@ jobs:
               --content-type "application/json; charset=utf-8"
           done
           if [[ -f "$STATE/prices-v2.json" ]]; then
+            v1_args=()
+            if [[ -f "$STATE/prices.json" ]]; then
+              v1_args+=(--expect-v1 "$STATE/prices.json")
+            fi
             python3 -B .github/scripts/sync_web_prices.py \
               --expect-v2 "$STATE/prices-v2.json" --expect-per-game-dir "$STATE/prices" \
+              --verify-full-sha256 "${v1_args[@]}" \
               --verify-published "$R2_PUBLIC_BASE_URL/prices/prices-v2.json?repair=$GITHUB_RUN_ID"
           fi
 
@@ -397,7 +402,11 @@ jobs:
           if [[ -d "$FOLDER/prices" ]]; then
             per_game_args+=(--expect-per-game-dir "$FOLDER/prices")
           fi
-          python3 -B .github/scripts/sync_web_prices.py --expect-v2 "$FOLDER/prices-v2.json" "${per_game_args[@]}" "${urls[@]}"
+          v1_args=()
+          if [[ -f "$FOLDER/prices.json" ]]; then
+            v1_args+=(--expect-v1 "$FOLDER/prices.json")
+          fi
+          python3 -B .github/scripts/sync_web_prices.py --expect-v2 "$FOLDER/prices-v2.json" --verify-full-sha256 "${v1_args[@]}" "${per_game_args[@]}" "${urls[@]}"
 
       - name: Report R2 failure after publishing the GitHub fallback
         if: steps.r2.outcome == 'failure'

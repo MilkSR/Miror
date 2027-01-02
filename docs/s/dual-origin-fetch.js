@@ -31,6 +31,7 @@
   const DEFAULT_ORIGINS = Object.freeze({
     r2BaseUrl: 'https://cdn.miror.dog',
     githubWebPricesBaseUrl: 'https://raw.githubusercontent.com/MilkSR/Miror/web-prices',
+    githubMainBaseUrl: 'https://raw.githubusercontent.com/MilkSR/Miror/main',
     githubPagesBaseUrl: 'https://miror.dog/s',
   })
 
@@ -129,10 +130,10 @@
   }
 
   function buildCatalogUrls(origins = DEFAULT_ORIGINS, localCatalogUrl = './catalog.json') {
-    const r2 = (origins.r2BaseUrl || DEFAULT_ORIGINS.r2BaseUrl).replace(/\/+$/, '')
+    const ghMain = (origins.githubMainBaseUrl || DEFAULT_ORIGINS.githubMainBaseUrl).replace(/\/+$/, '')
     return [
-      `${r2}/web/catalog.json`,
       localCatalogUrl,
+      `${ghMain}/docs/s/catalog.json`,
     ]
   }
 

@@ -867,6 +867,7 @@ class TcgdexAdapter(UpstreamAdapter):
             card_stubs = detail.get("cards") if isinstance(detail.get("cards"), list) else []
             counts = detail.get("cardCount") if isinstance(detail.get("cardCount"), Mapping) else {}
             official_count = int(counts.get("official") or 0)
+            total_count = int(counts.get("total") or 0)
             release_date = parse_iso_date(detail.get("releaseDate"))
             existing_count = ctx.existing_sets.get(local_id)
             existing_ids = ctx.existing_card_ids.get(local_id, frozenset())
@@ -1032,12 +1033,51 @@ class TcgdexAdapter(UpstreamAdapter):
                 open_ended_candidates.append(cand_entry)
                 continue
 
-            official_target = official_count if official_count > 0 else len(card_stubs)
-            count_ready = official_target > 0 and scannable_count >= official_target
+            release_ready = release_date is not None and release_date <= ctx.today
             images_complete = len(missing_image_cards) == 0
 
-            # Require FULL set completeness (never mark a 1/100 partial set ready solely on releaseDate <= today).
-            if count_ready and images_complete and len(card_stubs) > 0:
+            if official_count <= 0:
+                if (
+                    release_ready
+                    and len(card_stubs) > 0
+                    and total_count > 0
+                    and scannable_count >= max(total_count, len(card_stubs))
+                    and images_complete
+                ):
+                    result.amber_reasons.append({
+                        "remote_set_id": remote_id,
+                        "set_id": local_id,
+                        "name": str(detail.get("name") or local_id),
+                        "reason": "zero_official_count_set_requires_review",
+                    })
+                    continue
+                reasons: list[str] = []
+                if not release_ready:
+                    reasons.append(f"not_yet_released (releaseDate={detail.get('releaseDate')})")
+                reasons.append(
+                    f"missing_official_count (official=0, total={total_count}, scannable={scannable_count})"
+                )
+                if not images_complete:
+                    reasons.append(f"missing_images ({len(missing_image_cards)}/{len(card_stubs)})")
+                result.deferred_sets.append({
+                    "set_id": local_id,
+                    "remote_set_id": remote_id,
+                    "name": str(detail.get("name") or local_id),
+                    "release_date": detail.get("releaseDate"),
+                    "official_count": official_count,
+                    "total_count": total_count,
+                    "scannable_cards": scannable_count,
+                    "missing_images": missing_image_cards[:20],
+                    "reason": "; ".join(reasons),
+                })
+                backlog_pending_retries.append(local_id)
+                continue
+
+            official_target = max(official_count, total_count, len(card_stubs))
+            count_ready = official_target > 0 and scannable_count >= official_target
+
+            # Require release-date readiness AND FULL set completeness (never mark a partial or pre-release spoiler set ready).
+            if release_ready and count_ready and images_complete and len(card_stubs) > 0:
                 if scannable_count < ctx.min_full_set_cards:
                     new_ids = sorted(
                         f"{local_id}-{tcgdex_puller.miror_number(local_id, cstub.get('localId'))}"
@@ -1080,7 +1120,9 @@ class TcgdexAdapter(UpstreamAdapter):
                     "reason": "full_set_ready",
                 })
             else:
-                reasons: list[str] = []
+                reasons = []
+                if not release_ready:
+                    reasons.append(f"not_yet_released (releaseDate={detail.get('releaseDate')})")
                 if not count_ready:
                     reasons.append(f"awaiting_full_set (releaseDate={detail.get('releaseDate')}, scannable={scannable_count}/{official_target})")
                 if not images_complete:
@@ -1091,6 +1133,7 @@ class TcgdexAdapter(UpstreamAdapter):
                     "name": str(detail.get("name") or local_id),
                     "release_date": detail.get("releaseDate"),
                     "official_count": official_count,
+                    "total_count": total_count,
                     "scannable_cards": scannable_count,
                     "missing_images": missing_image_cards[:20],
                     "reason": "; ".join(reasons),

@@ -323,19 +323,34 @@ jobs:
         if: steps.pre_publish_check.outputs.already_published != 'true'
         run: |
           set -euo pipefail
+          push_main_with_rebase() {
+            local target_branch="${GITHUB_REF_NAME:-main}"
+            local attempt
+            for attempt in 1 2 3 4; do
+              if git push origin "HEAD:${target_branch}"; then
+                return 0
+              fi
+              if [ "$attempt" -eq 4 ]; then
+                echo "::error title=Git push failed::Could not push to ${target_branch} after 4 attempts"
+                return 1
+              fi
+              sleep $((attempt * 2))
+              git pull --rebase origin "${target_branch}"
+            done
+          }
           mkdir -p docs/changelogs
           cp -a "/tmp/amber-work/${GAME}-v${NEXT_VER}.md" "docs/changelogs/${GAME}-v${NEXT_VER}.md"
           if [ ! -f docs/changelogs/README.md ]; then
             echo "# Content Pack Changelogs" > docs/changelogs/README.md
             echo "" >> docs/changelogs/README.md
           fi
-          echo "- [${GAME}-v${NEXT_VER}](${GAME}-v${NEXT_VER}.md)" >> docs/changelogs/README.md
+          grep -Fqx -- "- [${GAME}-v${NEXT_VER}](${GAME}-v${NEXT_VER}.md)" docs/changelogs/README.md || echo "- [${GAME}-v${NEXT_VER}](${GAME}-v${NEXT_VER}.md)" >> docs/changelogs/README.md
           if ! git diff --quiet docs/changelogs/ || [ -n "$(git ls-files --others --exclude-standard docs/changelogs/)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add docs/changelogs/
             git commit -m "docs(changelogs): record ${GAME}-v${NEXT_VER}"
-            git push
+            push_main_with_rebase
           fi
           if [ "$GAME" = "pokemon" ] && [ -f "docs/s/catalog.json" ]; then
             SYNC_CAT_SCRIPT=".github/scripts/sync_web_catalog.py"
@@ -351,7 +366,7 @@ jobs:
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
               git add docs/s/catalog.json
               git commit -m "chore(web): sync catalog from pokemon-v${NEXT_VER}"
-              git push
+              push_main_with_rebase
             fi
           fi
 
@@ -364,4 +379,23 @@ jobs:
             gh workflow run sync-web-prices.yml \
               --repo "${{ vars.WEB_PRICES_REPO || 'MilkSR/Miror' }}" \
               -f rebuild=true
+            if [ "$GAME" = "pokemon" ]; then
+              NEED_CATALOG_SYNC="$(python -c "
+          import json, os, pathlib
+          p = pathlib.Path('docs/s/catalog.json')
+          nxt = int(os.environ['NEXT_VER'])
+          cur = 0
+          if p.is_file():
+              try:
+                  cur = int(json.loads(p.read_text(encoding='utf-8')).get('contentVersion') or 0)
+              except Exception:
+                  cur = 0
+          print('true' if cur < nxt else 'false')
+          ")"
+              if [ "$NEED_CATALOG_SYNC" = "true" ]; then
+                gh workflow run sync-web-catalog.yml \
+                  --repo "${{ vars.WEB_PRICES_REPO || 'MilkSR/Miror' }}" \
+                  -f tag="pokemon-v${NEXT_VER}" || true
+              fi
+            fi
           fi
