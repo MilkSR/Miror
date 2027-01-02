@@ -1206,7 +1206,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--missing-embeddings", type=Path)
     parser.add_argument("--cache-dir", type=Path, default=None, help="Existing local _cache dir for card counts")
     parser.add_argument("--pending-backlog", type=Path, default=None, help="Path to pending_backlog.json")
-    parser.add_argument("--last-publish-date", default=None, help="Last publication ISO timestamp (timezone required for expedited batches)")
+    clock = parser.add_mutually_exclusive_group()
+    clock.add_argument("--release-clock", type=Path, nargs=2, metavar=("MANIFEST", "RELEASE"),
+                       help="Live pack manifest and GitHub release metadata for its verified version")
+    clock.add_argument("--last-publish-date", default=None, help="Last publication ISO timestamp (timezone required for expedited batches)")
     parser.add_argument("--today", default=None, help="Override current ISO date YYYY-MM-DD (for deterministic runs)")
     parser.add_argument("--coalesce-days", type=int, default=DEFAULT_COALESCE_DAYS)
     parser.add_argument("--baseline-horizon", default=DEFAULT_BASELINE_HORIZON, help="Skip unshipped non-promo sets released before YYYY-MM-DD")
@@ -1221,6 +1224,26 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def publication_clock(game: str, manifest: Path, release: Path, now: dt.datetime) -> tuple[str, dt.datetime | None]:
+    """Time the current game version only. Builder maintenance never resets this clock."""
+    entry = json.loads(manifest.read_bytes())["packs"][game]
+    tag = f"{game}-v{entry['version']}"
+    if entry["packId"] != game or entry["tag"] != tag:
+        raise DetectorError(f"Unexpected live pack identity for {game}")
+    try:
+        data = json.loads(release.read_bytes())
+        if (not isinstance(data, dict) or data.get("tag_name") != tag
+                or data.get("draft") is not False):
+            return tag, None
+        stamp = dt.datetime.fromisoformat(data["published_at"])
+        if not stamp.tzinfo or stamp > now:
+            return tag, None
+        return tag, stamp.astimezone(dt.timezone.utc)
+    except (OSError, KeyError, ValueError, TypeError):
+        # Do not suppress complete expansions when release metadata is unavailable.
+        return tag, None
+
+
 def detection_summary(report: Mapping[str, Any]) -> str:
     """Keep batch thresholds distinct from individual set counts in Actions."""
     ready, deferred = report["ready_sets"], report["deferred_sets"]
@@ -1232,6 +1255,13 @@ def detection_summary(report: Mapping[str, Any]) -> str:
         f"Existing cards with recoverable artwork: {len(report.get('embedding_retries', {}))}",
         f"Numbering aliases matched: {sum(map(len, aliases.values()))} | AMBER identity holds (excluded): {len(reviews)}",
     ]
+    if "live_tag" in report:
+        tag = report["live_tag"]
+        if report["published_at"]:
+            lines.append(f"Published `{tag}` at {report['published_at']} · "
+                         f"72h cooldown {report['cooldown_status']} (UTC)")
+        else:
+            lines.append(f"Publication time unavailable for `{tag}`. Timed batches are on hold.")
     repairs = report.get("gallery_repairs", [])
     if repairs:
         lines.append("DB repairs reusing existing gallery rows: " + ", ".join(repairs))
@@ -1270,6 +1300,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         today = now.date()
         last_pub = parse_iso_date(args.last_publish_date)
         published = dt.datetime.fromisoformat(args.last_publish_date) if args.last_publish_date else None
+        if args.release_clock:
+            live_tag, published = publication_clock(args.game, *args.release_clock, now)
         if published and published.tzinfo:
             published = published.astimezone(dt.timezone.utc)
             last_pub = published.date()
@@ -1312,6 +1344,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 encoding="utf-8",
             )
         payload = result.to_dict()
+        if args.release_clock:
+            payload["live_tag"] = live_tag
+            payload["published_at"] = published.isoformat() if published else None
+            if published:
+                expires = published + VOLUME_COOLDOWN
+                payload["cooldown_status"] = "elapsed" if expires <= now else f"ends {expires.isoformat()}"
         if args.summary:
             with args.summary.open("a", encoding="utf-8") as summary:
                 print(detection_summary(payload), file=summary)

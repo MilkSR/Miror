@@ -139,6 +139,23 @@ jobs:
           echo "restore_ok_games=$(echo "$RESTORE_OK" | xargs)" >> "$GITHUB_OUTPUT"
           echo "reconciled_games=$(echo "$RECONCILED_GAMES" | xargs)" >> "$GITHUB_OUTPUT"
 
+      - name: Read publication times for the verified live game versions
+        id: publication-times
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESTORE_OK_GAMES: ${{ steps.restore.outputs.restore_ok_games }}
+        run: |
+          set -euo pipefail
+          for g in $RESTORE_OK_GAMES; do
+            version="$(jq -er --arg game "$g" '.packs[$game].version' /tmp/live-packs-manifest.json)"
+            [[ "$version" =~ ^[1-9][0-9]*$ ]]
+            if ! gh api "repos/MilkSR/Miror/releases/tags/${g}-v${version}" \
+                --jq '{tag_name, draft, published_at}' > "/tmp/staging/release_${g}.json"; then
+              echo "::warning::Cannot confirm publication time for ${g}-v${version}. Timed batches will wait."
+              echo '{}' > "/tmp/staging/release_${g}.json"
+            fi
+          done
+
       - name: Detect upstream full-set updates across all restored games (isolated per game)
         id: detect
         env:
@@ -162,17 +179,12 @@ jobs:
               if [ -f "/tmp/staging/state/${g}/pending_backlog.json" ]; then
                 EXTRA_ARGS="$EXTRA_ARGS --pending-backlog /tmp/staging/state/${g}/pending_backlog.json"
               fi
-              if [ -f "/tmp/builder-state/${g}/latest.json" ]; then
-                LAST_PUB="$(python -c "import json; d=json.load(open('/tmp/builder-state/${g}/latest.json')); print(str(d.get('updatedAt') or ''))")"
-                if [ -n "$LAST_PUB" ]; then
-                  EXTRA_ARGS="$EXTRA_ARGS --last-publish-date $LAST_PUB"
-                fi
-              fi
               if [ "$g" = "mtg" ]; then
                 EXTRA_ARGS="$EXTRA_ARGS --scryfall-bulk-cache /tmp/scryfall_default_cards.json.gz --scryfall-sets-cache /tmp/scryfall_sets.json"
               fi
               python scripts/ContentUpdate/detect_upstream_updates.py \
                 --game "$g" \
+                --release-clock /tmp/live-packs-manifest.json "/tmp/staging/release_${g}.json" \
                 --registry "$REG_PATH" \
                 --write-backlog "/tmp/staging/backlog_${g}.json" \
                 $EXTRA_ARGS \
